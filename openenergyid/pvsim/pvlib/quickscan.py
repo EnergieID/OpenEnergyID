@@ -12,6 +12,13 @@ from pydantic import ConfigDict, Field, model_validator
 
 from .models import ModelChainModel, PVSystemModel
 
+# PVWatts system losses for the quick scan: the pvlib defaults (14.1 % in total), with
+# shading raised from 3 to 5.5 % for residential rooftops, giving about 16.3 % in total.
+# Calibrated against measured production of several hundred residential rooftop systems,
+# simulated on hourly satellite irradiance of the same period: without losses the
+# simulation overestimated the yearly yield by a median of about 20 %.
+QUICKSCAN_LOSSES_PARAMETERS: dict[str, float] = {"shading": 5.5}
+
 
 class QuickPVSystemModel(PVSystemModel):
     """
@@ -32,6 +39,14 @@ class QuickPVSystemModel(PVSystemModel):
     module_parameters: dict[str, float] = Field(default={"pdc0": 420, "gamma_pdc": -0.003})
     module_type: str = Field(default="glass_polymer", description="Type of PV module")
     racking_model: str = Field(default="open_rack", description="Type of racking model")
+    losses_parameters: dict[str, float] = Field(
+        default_factory=lambda: dict(QUICKSCAN_LOSSES_PARAMETERS),
+        description=(
+            "PVWatts system losses in percent, by component (see "
+            "`pvlib.pvsystem.pvwatts_losses`). Components left out take the pvlib default. "
+            "The default only raises `shading` from 3 to 5.5 %, for a total of about 16.3 %."
+        ),
+    )
 
     model_config = ConfigDict(extra="allow")
 
@@ -90,10 +105,11 @@ class QuickScanModelChainModel(ModelChainModel):
     """
     ModelChain model for quick PV simulation setup using QuickPVSystemModel.
 
-    Sets default AOI and DC models for PVWatts.
+    Sets default AOI, DC and losses models for PVWatts.
     """
 
     type: Literal["quickscan"] = Field("quickscan", frozen=True)  # tag
     system: QuickPVSystemModel
     aoi_model: str = "physical"
     dc_model: str = "pvwatts"
+    losses_model: str = "pvwatts"
