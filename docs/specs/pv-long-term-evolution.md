@@ -34,8 +34,10 @@ whole years. A day without production is left out of the reference fit, but coun
 
 ### 2. Reference period and buckets
 
-The reference period is the first 12 months of data, or an explicit `baselineStart` /
-`baselineEnd`. Its usable days are summed into about twelve month-like buckets (25–35 days
+The reference period is an explicit `baselineStart` / `baselineEnd`, or else picked from the
+data (see [Automatic reference period](#automatic-reference-period)). Days before it are not
+analysed. `baselinePeriod.source` says which: `custom`, `automatic`, or `default` (the first
+12 months of data, when no window can be picked). Its usable days are summed into about twelve month-like buckets (25–35 days
 each; true calendar months when the period is exactly one complete year). Daily data is too
 noisy to fit on directly. Monthly sums average out clouds and timing, and still keep the
 seasonal shape that the model has to learn.
@@ -65,7 +67,26 @@ production. The output per year is:
 - `completeYear`, false for the current (incomplete) year or a year with dropped days
 
 The first, partial year is skipped. A complete calendar year that is the reference period
-itself is skipped as well, since it would trivially match.
+itself is skipped as well, since it would trivially match. Since days before the reference
+period are not analysed, the reference period always starts in the year before the first
+result, so a report can show `baselinePeriod` as the row before it.
+
+Each year also gets a `label`, its relative error judged against the decline that is
+expected since the reference period:
+
+| Label | Relative error |
+| --- | --- |
+| `better_than_expected` | above +2% |
+| `normal_degradation` | from +2% down to 3 points below the expected decline |
+| `higher_than_normal` | down to 10 points further |
+| `severe` | lower |
+
+The expected decline is 1% per year between the middle of the reference period and the
+middle of the year's data: about −2% two years on. The 3-point tolerance holds a year's noise
+and the small step a fit often shows outside its own reference period; without it, most
+healthy systems came out below the line. There is no label for bad data: a meter that
+reports too little and a system that produces too little look the same. The label is null
+when `relativeError` is null. All thresholds are attributes of `LongTermPVAnalyzer`.
 
 `regressionDiagnostics` reports the weights (`coefficient` = `a`, `coefficientHorizontal` =
 `b`, or null without the horizontal series), the intercept (always 0) and the R² of the fit on
@@ -164,6 +185,32 @@ year-to-date result with the full-year result for the same year (median gap):
 Complete-year results barely change. A full fit on hourly east, south and west plane-of-array
 irradiance gave the same improvement, so the two daily series are enough.
 
+## Automatic reference period
+
+The first 12 months of data are often a poor reference: a system that starts mid-month, or
+runs at a fraction of its power for a few weeks, or has a bad month in its first year, gives
+a reference fit that makes every later year look too good or too bad. Picking a period by
+hand fixes that, but it does not scale. Without an explicit period, the analyzer picks one:
+
+1. **Start-up.** The first real day is the first day with production whose next 7 days
+   (at least 5 with data) reach 40% of the series' median production per unit of tilted
+   irradiance. Days before it are left out.
+2. **Candidates.** 12-month windows starting on the first real day and on each of the next
+   18 month starts, as far as the data reaches. Each is fitted as described above.
+3. **Pick.** The earliest window whose R² is within 0.005 of the best candidate's.
+
+Preferring the earliest window keeps the years of results that a marginally better later
+window would drop; the 18-month cap bounds what can be lost. The tolerance is what made
+the picks agree with a manual review: on two portfolios of 155 systems, 64 of which had a
+hand-picked reference period, the pick gave the same yearly results (within 1 point) as the
+hand-picked period for 57 of the 64. An optional absolute floor (`picker_min_r_squared`,
+off by default) also accepts the earliest window above a fixed R²; at 0.97 it kept
+start-up months that the manual review had left out, in a third of the cases.
+
+When no window can be fitted, the default first 12 months are used. Each stretch left out is
+reported in a `reference_data_skipped` warning, with `start`, `end`, `days` and a `reason`:
+`startup` for near-zero production, `better_fit` when a later window fit better.
+
 ## What this does not fix
 
 - **Long-term drift.** A slow decline over the years is what the analysis is meant to show,
@@ -182,3 +229,13 @@ the single-series fit and the output is identical to before, with
 
 `relativeErrorUncertainty` and `trend` are new fields; clients that ignore unknown fields are
 unaffected.
+
+Since 0.8.0:
+
+- Without an explicit period, the reference period is picked automatically instead of being
+  the first 12 months, so results change for systems with a poor first year. Pass
+  `baselineStart` / `baselineEnd` to keep a period fixed.
+- Days before an explicit `baselineStart` are no longer analysed, so a year before the
+  reference period no longer gets a result.
+- `baselinePeriod.source`, the yearly `label` and the `reference_data_skipped` warning are
+  new; clients that ignore unknown fields are unaffected.

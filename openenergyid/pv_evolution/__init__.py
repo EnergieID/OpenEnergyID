@@ -3,8 +3,10 @@
 from .main import LongTermPVAnalyzer
 from .models import (
     PVBaselinePeriod,
+    PVBaselineSource,
     PVLongTermAnalysisInput,
     PVLongTermAnalysisOutput,
+    PVPerformanceLabel,
     PVRegressionDiagnostics,
     PVTrend,
     PVWarning,
@@ -15,8 +17,10 @@ from .models import (
 __all__ = [
     "LongTermPVAnalyzer",
     "PVBaselinePeriod",
+    "PVBaselineSource",
     "PVLongTermAnalysisInput",
     "PVLongTermAnalysisOutput",
+    "PVPerformanceLabel",
     "PVRegressionDiagnostics",
     "PVTrend",
     "PVYearResult",
