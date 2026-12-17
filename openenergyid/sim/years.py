@@ -10,7 +10,9 @@ Costing a year against the contract takes far longer than simulating it, so not 
 is simulated: ``FinancialSettings.simulated_years`` years spread evenly over the horizon
 are (``SIMULATED_YEARS`` by default), and the cost of the years in between is interpolated.
 Degradation is smooth, so this loses next to nothing. Without degradation no year is
-simulated again: every year costs the same as year 1.
+simulated again: every year costs the same as year 1. A smart battery plans a whole year
+each time it is simulated, so with one in the chain only the last year is simulated again
+(``SMART_SIMULATED_YEARS``), and the years in between are interpolated from year 1.
 """
 
 from collections.abc import Sequence
@@ -22,8 +24,8 @@ from .. import const
 from ..battsim import BatterySimulationInput
 from ..battsim import apply_simulation as apply_battery_simulation
 from ..battsim import get_simulator as get_battery_simulator
-from ..battsim.abstract import BatterySimulationInputAbstract
-from ..battsim.selfconsumption import SelfConsumptionBatterySimulationInput
+from ..battsim.abstract import BatteryParametersInput, BatterySimulationInputAbstract
+from ..battsim.smart import SmartBatterySimulationInput
 from ..cost import ContractCostSettings, CostSummary, compute_cost
 from ..financial import (
     SIMULATED_YEARS,
@@ -36,6 +38,9 @@ from ..financial import (
     summarise,
 )
 from ..pvsim import apply_simulation as apply_pv_simulation
+
+SMART_SIMULATED_YEARS = 2
+"""Years simulated (the first included) when a smart battery is in the chain."""
 
 
 def degradation_factor(rate: float, year: int) -> float:
@@ -54,7 +59,7 @@ def simulated_years(horizon: int, count: int | None = SIMULATED_YEARS) -> list[i
 
 
 def _degraded_battery(parameters: BatterySimulationInput, factor: float) -> BatterySimulationInput:
-    if not isinstance(parameters, SelfConsumptionBatterySimulationInput):
+    if not isinstance(parameters, BatteryParametersInput):
         raise ValueError(f"Cannot degrade a battery of type {parameters.type}.")
     capacity = parameters.capacity * factor
     return parameters.model_copy(
@@ -67,17 +72,23 @@ def simulate_year(
     stage_results: Sequence[pd.DataFrame],
     parameters_list: Sequence,
     year: int,
+    cost: ContractCostSettings | None = None,
+    timezone: str = "Europe/Brussels",
 ) -> pd.DataFrame:
     """The ex-post frame of ``year``, with every stage degraded to that year.
 
     ``stage_results`` are the year-1 results of each stage, as in ``SimulationFrames``.
+    ``cost`` and ``timezone`` are what a smart battery plans with, as in year 1.
     """
     df = ex_ante.copy()
     for parameters, stage_result in zip(parameters_list, stage_results):
         factor = degradation_factor(parameters.degradation_rate, year)
         if isinstance(parameters, BatterySimulationInputAbstract):
             simulator = get_battery_simulator(
-                _degraded_battery(parameters, factor) if factor != 1 else parameters, data=df
+                _degraded_battery(parameters, factor) if factor != 1 else parameters,
+                data=df,
+                cost=cost,
+                timezone=timezone,
             )
             df = apply_battery_simulation(df, simulator.simulation_results)
         else:
@@ -92,6 +103,7 @@ def project_financials(
     cost_settings: ContractCostSettings,
     cost: CostSummary,
     settings: FinancialSettings,
+    timezone: str = "Europe/Brussels",
 ) -> FinancialSummary:
     """Cost the years of the horizon and turn the savings into payback, NPV and IRR.
 
@@ -134,8 +146,18 @@ def project_financials(
                 "end": end,
             }
         )
-        for year in simulated_years(horizon, settings.simulated_years)[1:]:
-            frame = simulate_year(frames.ex_ante, frames.stage_results, parameters_list, year)
+        count = settings.simulated_years
+        if any(isinstance(p, SmartBatterySimulationInput) for p in parameters_list):
+            count = SMART_SIMULATED_YEARS if count is None else min(count, SMART_SIMULATED_YEARS)
+        for year in simulated_years(horizon, count)[1:]:
+            frame = simulate_year(
+                frames.ex_ante,
+                frames.stage_results,
+                parameters_list,
+                year,
+                cost=cost_settings,
+                timezone=timezone,
+            )
             result, _ = compute_cost(frame, year_settings, preflight=False)
             if result.total is None:
                 return FinancialSummary(
