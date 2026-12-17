@@ -95,6 +95,8 @@ h11==0.16.0
     # via httpcore
 h5py==3.14.0
     # via pvlib
+highspy==1.16.1
+    # via openenergyid
 httpcore==1.0.9
     # via httpx
 httpx==0.28.1
@@ -241,6 +243,7 @@ numpy==2.2.6 ; python_full_version < '3.14'
     # via
     #   contourpy
     #   h5py
+    #   highspy
     #   matplotlib
     #   openenergyid
     #   pandas
@@ -255,6 +258,7 @@ numpy==2.5.3 ; python_full_version >= '3.14'
     # via
     #   contourpy
     #   h5py
+    #   highspy
     #   matplotlib
     #   openenergyid
     #   pandas

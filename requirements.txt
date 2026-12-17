@@ -26,6 +26,8 @@ frozenlist==1.7.0
     #   aiosignal
 h5py==3.14.0
     # via pvlib
+highspy==1.16.1
+    # via openenergyid
 idna==3.10
     # via
     #   requests
@@ -43,6 +45,7 @@ mypy-extensions==1.1.0
 numpy==2.2.6 ; python_full_version < '3.14'
     # via
     #   h5py
+    #   highspy
     #   openenergyid
     #   pandas
     #   patsy
@@ -53,6 +56,7 @@ numpy==2.2.6 ; python_full_version < '3.14'
 numpy==2.5.3 ; python_full_version >= '3.14'
     # via
     #   h5py
+    #   highspy
     #   openenergyid
     #   pandas
     #   patsy

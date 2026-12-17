@@ -8,7 +8,7 @@ import pandas as pd
 from pydantic import BaseModel, Field, model_validator
 
 from .. import const
-from ..abstractsim import SimulationSummary, Simulator
+from ..abstractsim import SimulationSummary, SimulationWarning, Simulator
 from ..battsim import BatterySimulationInput, BatterySimulator
 from ..battsim import apply_simulation as apply_battery_simulation
 from ..battsim import get_simulator as get_battery_simulator
@@ -28,16 +28,21 @@ SimulationInput = Annotated[
 ]
 
 
-def get_simulator(input_: SimulationInput, data: pd.DataFrame | None = None) -> Simulator:
+def get_simulator(
+    input_: SimulationInput,
+    data: pd.DataFrame | None = None,
+    cost: ContractCostSettings | None = None,
+    timezone: str = "Europe/Brussels",
+) -> Simulator:
     """Get an instance of the simulator based on the input data."""
     if input_.type in ["pvlibsimulation", "eliapvsimulation"]:
         input_ = cast(PVSimulationInput, input_)
         return get_pv_simulator(input_)
-    elif input_.type in ["selfconsumptionbatterysimulation"]:
+    elif input_.type in ["selfconsumptionbatterysimulation", "smartbatterysimulation"]:
         input_ = cast(BatterySimulationInput, input_)
         if data is None:
             raise ValueError("Data must be provided for battery simulations.")
-        return get_battery_simulator(input_, data=data)
+        return get_battery_simulator(input_, data=data, cost=cost, timezone=timezone)
     else:
         raise ValueError(f"Unknown simulator type: {input_.type}")
 
@@ -133,6 +138,8 @@ class SimulationFrames(NamedTuple):
     stage_results: list[pd.DataFrame]
     stages: list[pd.DataFrame]
     ex_post: pd.DataFrame
+    warnings: tuple[SimulationWarning, ...] = ()
+    """Caveats the simulators raised about their own result."""
 
 
 async def simulate_frames(
@@ -144,9 +151,16 @@ async def simulate_frames(
 
     stage_results: list[pd.DataFrame] = []
     stages: list[pd.DataFrame] = []
+    warnings: list[SimulationWarning] = []
     for parameters in input_.parameters_list():
-        simulator: Simulator = get_simulator(parameters, data=df)
+        simulator: Simulator = get_simulator(
+            parameters, data=df, cost=input_.cost, timezone=input_.timezone
+        )
         await simulator.load_resources(session=session)
+        if isinstance(simulator, BatterySimulator):
+            # A smart battery plans a year: CPU-bound, so keep it off the event loop.
+            await asyncio.to_thread(lambda sim=simulator: sim.simulation_results)
+            warnings.extend(simulator.warnings)
         stage_results.append(simulator.result_as_frame())
 
         if isinstance(simulator, BatterySimulator):
@@ -160,6 +174,7 @@ async def simulate_frames(
         stage_results=stage_results,
         stages=stages,
         ex_post=df,
+        warnings=tuple(warnings),
     )
 
 
@@ -210,9 +225,11 @@ async def run_simulation(
             input_.cost,
             cost,
             input_.financial,
+            input_.timezone,
         )
 
     coverage, warnings = check_ex_ante(frames.ex_ante)
+    warnings = [*warnings, *frames.warnings]
 
     summary = SimulationSummary(
         ex_ante=ex_ante_eval_dict,

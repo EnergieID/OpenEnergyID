@@ -14,6 +14,16 @@ ELECTRICITY_SELF_CONSUMED_DIRECT: Literal["electricity_self_consumed_direct"] = 
 )
 ELECTRICITY_CHARGED: Literal["electricity_charged"] = "electricity_charged"
 ELECTRICITY_DISCHARGED: Literal["electricity_discharged"] = "electricity_discharged"
+ELECTRICITY_CURTAILED: Literal["electricity_curtailed"] = "electricity_curtailed"
+"""PV production that was curtailed (positive)."""
+ELECTRICITY_CHARGED_FROM_GRID: Literal["electricity_charged_from_grid"] = (
+    "electricity_charged_from_grid"
+)
+"""The part of the battery charge that came from the grid, not from a PV surplus (positive)."""
+ELECTRICITY_DISCHARGED_TO_GRID: Literal["electricity_discharged_to_grid"] = (
+    "electricity_discharged_to_grid"
+)
+"""The part of the battery discharge that went to the grid, not to the site (positive)."""
 
 STATE_OF_ENERGY: Literal["state_of_energy"] = "state_of_energy"
 BATTERY_CYCLES: Literal["battery_cycles"] = "battery_cycles"
