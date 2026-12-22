@@ -18,6 +18,7 @@ from openenergyid.battsim.smart import (
     SmartBatterySimulator,
 )
 from openenergyid.battsim.smart.planner import InfeasiblePlan, Planner, PlanningBattery
+from openenergyid.cost.marginal import MarginalPrices
 from openenergyid.models import TimeDataFrame
 from openenergyid.sim import FullSimulationInput, run_simulation, simulate_frames
 
@@ -300,6 +301,23 @@ class TestPeakShaving:
         assert kw[gap].max() == 6.0
         assert r.loc[january & (frame.index.day > 14), const.ELECTRICITY_DISCHARGED].sum() < 1e-6
         assert kw[~january].max() <= 2.5 + 1e-6
+
+    @pytest.mark.parametrize(
+        ("peaks", "worth_it"),
+        [
+            ([3.0] * 11 + [40.0], True),  # one month over, eleven under
+            ([6.5] * 12, True),  # all slightly over, and within the battery's reach
+            ([20.0] * 12, False),  # all out of reach
+        ],
+    )
+    def test_shaves_unless_the_ceiling_is_out_of_reach(self, peaks, worth_it: bool) -> None:
+        simulator = _simulator(_site(days=1))
+        prices = MarginalPrices(pd.Series(), pd.Series(), 4.0, 2.5, peak_ceiling_kw=6.0)
+
+        shaves = simulator._worth_shaving(prices, np.array(peaks) / 4, np.arange(12), 0.25)
+
+        assert shaves == worth_it
+        assert (SimulationWarningCode.NO_CAPACITY_TARIFF in _codes(simulator)) != worth_it
 
     def test_no_capacity_tariff_means_no_shaving_and_a_warning(self) -> None:
         frame = self._spiky()

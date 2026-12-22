@@ -28,8 +28,13 @@ from .models import ContractCostSettings
 
 EPSILON_KWH = 0.01
 """Extra energy per interval for the energy prices: small enough to stay under any capacity minimum."""
-PEAK_LEVELS_KW = (0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 20.0)
-"""Monthly peaks at which the capacity charge is sampled."""
+PEAK_LEVELS_KW = (0.0, 1.0, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 20.0)
+"""Monthly peaks at which the capacity charge is sampled.
+
+2.5 kW is the Flemish minimum. With little offtake the ceiling lies just above it, and the price only shows
+between two levels that are both on the rising part. A ceiling above the last level is not found (None): shaving
+peaks above it is then valued although it is free.
+"""
 
 
 @dataclass(frozen=True)

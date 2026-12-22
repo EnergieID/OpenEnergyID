@@ -382,11 +382,15 @@ class SmartBatterySimulator(BatterySimulator):
             )
         elif prices.peak_ceiling_kw is not None:
             peaks = pd.Series(np.maximum(net, 0.0) / hours).groupby(month_code).max()
-            average = float(peaks.clip(lower=prices.peak_floor_kw).mean())
-            if average >= prices.peak_ceiling_kw:
+            # The charge follows the average of the monthly peaks, each counted as at least the minimum. What
+            # matters is how low the battery could bring that average, not where it is without battery.
+            power = self.discharge_power if self.capacity > 0 else 0.0
+            lowest = float((peaks - power).clip(lower=prices.peak_floor_kw).mean())
+            if lowest >= prices.peak_ceiling_kw:
                 reason = (
-                    f"The site's monthly peaks ({average:.1f} kW on average) already reach the capacity "
-                    f"charge's ceiling ({prices.peak_ceiling_kw:.1f} kW), so shaving them saves nothing."
+                    f"Even at full power the battery cannot bring the site's monthly peaks (then {lowest:.1f} kW "
+                    f"on average) below the capacity charge's ceiling ({prices.peak_ceiling_kw:.1f} kW), so "
+                    "shaving them saves nothing."
                 )
         if reason is None:
             return True

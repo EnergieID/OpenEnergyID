@@ -129,9 +129,9 @@ The smart battery needs prices. Either:
 - include `price_electricity_delivered` and `price_electricity_exported` columns in the data, and set
   `capacity_price` (EUR per kW per month) and `peak_floor_kw` yourself if there is a capacity tariff.
 
-Without either, the simulation fails. When the contract has no capacity tariff, or the site always pays the
-minimum or maximum capacity charge, the battery does not shave peaks and the result carries a
-`no_capacity_tariff` warning.
+Without either, the simulation fails. When the contract has no capacity tariff, or the battery cannot bring the
+site's peaks below the level where the maximum capacity charge applies, the battery does not shave peaks and the
+result carries a `no_capacity_tariff` warning.
 
 ### Parameters
 

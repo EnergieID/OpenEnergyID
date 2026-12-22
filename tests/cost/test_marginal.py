@@ -49,6 +49,14 @@ def test_a_flemish_contract_has_a_capacity_price_and_a_minimum_peak() -> None:
     assert prices.peak_floor_kw == pytest.approx(2.5)
 
 
+def test_little_offtake_brings_the_ceiling_down_not_the_price() -> None:
+    household, small = _prices(make_contract()), _prices(make_contract(), 800 * 62 / 366)
+
+    assert small.capacity_price == pytest.approx(household.capacity_price)
+    assert small.peak_floor_kw == pytest.approx(2.5)
+    assert 2.5 < small.peak_ceiling_kw < 4.0
+
+
 def test_no_capacity_tariff_gives_a_zero_capacity_price() -> None:
     prices = _prices(_without_capacity_tariff())
 
