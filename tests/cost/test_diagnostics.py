@@ -5,11 +5,18 @@ import datetime as dt
 import isodate
 import pytest
 from energy_cost.formula import IndexAdder, IndexFormula
+from pydantic import ValidationError
 
 from openenergyid.cost import CostWarningCode, UnknownIndexError, iter_index_names
 from openenergyid.cost.diagnostics import check_indexes, check_period
 
-from .conftest import MOCK_INDEX, TZ, make_contract, make_index
+from .conftest import (
+    MOCK_INDEX,
+    TZ,
+    make_contract,
+    make_contract_with_dropped_index,
+    make_index,
+)
 
 MONTH = isodate.Duration(months=1)
 
@@ -30,7 +37,7 @@ class TestIterIndexNames:
     def test_reaches_indexes_nested_deep_in_the_shipped_fluvius_tariff(self) -> None:
         """The generic walk must survive real nesting, not just top-level formulas.
 
-        The shipped Fluvius capacity node is ``maximum -> minimum -> by_meter_type``,
+        The shipped Fluvius capacity node is ``minimum -> by_meter_type``,
         which is why this walks the model tree rather than switching on formula kind.
 
         Deep-copied first: a resolved Contract holds the *shared* Tariff objects from
@@ -39,13 +46,10 @@ class TestIterIndexNames:
         """
         contract = make_contract().model_copy(deep=True)
         capacity = contract.distributor.root[-1].capacity["total"]
-        nested = capacity.maximum[1].minimum[1]
-        assert (capacity.kind, capacity.maximum[1].kind, nested.kind) == (
-            "maximum",
-            "minimum",
-            "meter_type",
-        )
+        nested = capacity.minimum[1]
+        assert (capacity.kind, nested.kind) == ("minimum", "meter_type")
 
+        make_index("DeeplyNested")
         nested.by_meter_type["default"] = IndexFormula(
             constant_cost=0.0,
             variable_costs=[IndexAdder(index="DeeplyNested", scalar=1.0)],
@@ -55,14 +59,18 @@ class TestIterIndexNames:
 
 class TestCheckIndexes:
     def test_raises_for_an_unregistered_index(self) -> None:
-        contract = make_contract(with_index=True)
+        contract = make_contract_with_dropped_index()
         with pytest.raises(UnknownIndexError) as excinfo:
             check_indexes(contract, _at(2024, 6))
         assert excinfo.value.args[0] == MOCK_INDEX
 
+    def test_a_contract_with_an_unknown_index_does_not_validate(self) -> None:
+        with pytest.raises(ValidationError, match=f"unknown index '{MOCK_INDEX}'"):
+            make_contract(with_index=True)
+
     def test_raises_before_any_calculation_runs(self, monkeypatch) -> None:
         """The pre-flight exists so this failure never happens mid-calculation."""
-        contract = make_contract(with_index=True)
+        contract = make_contract_with_dropped_index()
 
         def _explode(*args, **kwargs):  # pragma: no cover - must not be reached
             raise AssertionError("Contract.apply must not be reached")

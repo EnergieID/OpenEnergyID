@@ -574,19 +574,18 @@ wheels = [
 
 [[package]]
 name = "energy-cost"
-version = "0.8.2"
+version = "0.9.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "entsoe-py" },
     { name = "isodate" },
     { name = "pandas" },
     { name = "pydantic" },
-    { name = "pyxlsb" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f0/7d/a34e3f159b7db42b3dc6a5a12efa153845aa58de35265470af165a15ead0/energy_cost-0.8.2.tar.gz", hash = "sha256:f82607e3e6b7a4a6e18513c472dce03c517e3275151d979c03fd6896494db2db", size = 6910568, upload-time = "2026-08-04T07:28:32.24Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/43/ef/411d526b020848f210ce193add7a1d5bfe142382ecf2d22b69029e5a610d/energy_cost-0.9.2.tar.gz", hash = "sha256:56f76fe658e86a9868eec7d3a4690c0ae3aaeb27ab6f7c951685a1a6cdbb22f1", size = 7949967, upload-time = "2026-12-11T16:09:00.111Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/95/81/ab96deb687f04436e0fcd10a3ff516d51297f9f52e67e51d5e85536332bc/energy_cost-0.8.2-py3-none-any.whl", hash = "sha256:d618664eae6d33a68f183626f9a61d3b4d312f49dcd737a6e6b5e9c75ce22422", size = 7085896, upload-time = "2026-08-04T07:28:30.559Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/7e/b08474578cf13c71237f5d6cd37c8c93c718a21ae615a84f7e833e27115b/energy_cost-0.9.2-py3-none-any.whl", hash = "sha256:e2e46139cf8990e456fc5d3fbc35a1dc62d1f0c2b9fc68a9c28930ce85ea749a", size = 8153162, upload-time = "2026-12-11T16:08:58.012Z" },
 ]
 
 [[package]]
@@ -1855,7 +1854,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.12.15" },
-    { name = "energy-cost", specifier = ">=0.8.2" },
+    { name = "energy-cost", specifier = ">=0.9.2" },
     { name = "highspy", specifier = ">=1.11" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "pandas", specifier = ">=3.0" },
@@ -2599,15 +2598,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/88/e5/9714def18c3a411809771a3fbcec70bffa764b9675afb00048a620fca604/pywinpty-2.0.15-cp312-cp312-win_amd64.whl", hash = "sha256:83a8f20b430bbc5d8957249f875341a60219a4e971580f2ba694fbfb54a45ebc", size = 1405243, upload-time = "2025-02-03T21:56:52.476Z" },
     { url = "https://files.pythonhosted.org/packages/fb/16/2ab7b3b7f55f3c6929e5f629e1a68362981e4e5fed592a2ed1cb4b4914a5/pywinpty-2.0.15-cp313-cp313-win_amd64.whl", hash = "sha256:ab5920877dd632c124b4ed17bc6dd6ef3b9f86cd492b963ffdb1a67b85b0f408", size = 1405020, upload-time = "2025-02-03T21:56:04.753Z" },
     { url = "https://files.pythonhosted.org/packages/7c/16/edef3515dd2030db2795dbfbe392232c7a0f3dc41b98e92b38b42ba497c7/pywinpty-2.0.15-cp313-cp313t-win_amd64.whl", hash = "sha256:a4560ad8c01e537708d2790dbe7da7d986791de805d89dd0d3697ca59e9e4901", size = 1404151, upload-time = "2025-02-03T21:55:53.628Z" },
-]
-
-[[package]]
-name = "pyxlsb"
-version = "1.0.10"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/3f/13/eebaeb7a40b062d1c6f7f91d09e73d30a69e33e4baa7cbe4b7658548b1cd/pyxlsb-1.0.10.tar.gz", hash = "sha256:8062d1ea8626d3f1980e8b1cfe91a4483747449242ecb61013bc2df85435f685", size = 22424, upload-time = "2022-10-14T19:17:47.308Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/7e/92/345823838ae367c59b63e03aef9c331f485370f9df6d049256a61a28f06d/pyxlsb-1.0.10-py2.py3-none-any.whl", hash = "sha256:87c122a9a622e35ca5e741d2e541201d28af00fb46bec492cfa9586890b120b4", size = 23849, upload-time = "2022-10-14T19:17:46.079Z" },
 ]
 
 [[package]]

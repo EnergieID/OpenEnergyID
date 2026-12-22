@@ -25,7 +25,7 @@ classifiers = [
 requires-python = ">=3.11"
 dependencies = [
     "aiohttp>=3.12.15",
-    "energy-cost>=0.8.2",
+    "energy-cost>=0.9.2",
     "highspy>=1.11",
     "numpy>=1.26",
     "pandas>=3.0",

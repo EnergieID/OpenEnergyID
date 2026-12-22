@@ -74,7 +74,7 @@ decorator==5.2.1
 defusedxml==0.7.1
     # via nbconvert
 deptry==0.23.0
-energy-cost==0.8.2
+energy-cost==0.9.2
     # via openenergyid
 energyid==0.0.17
 entsoe-py==0.8.1
@@ -385,8 +385,6 @@ pywinpty==2.0.15 ; os_name == 'nt'
     #   jupyter-server
     #   jupyter-server-terminals
     #   terminado
-pyxlsb==1.0.10
-    # via energy-cost
 pyyaml==6.0.2
     # via
     #   energy-cost
