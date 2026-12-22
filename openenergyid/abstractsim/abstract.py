@@ -23,6 +23,8 @@ class SimulationWarningCode(StrEnum):
 
     NO_INJECTION_DATA = "no_injection_data"
     ENERGY_DATA_INCOMPLETE = "energy_data_incomplete"
+    NO_PRODUCTION_DATA_NET_FORECAST = "no_production_data_net_forecast"
+    NO_CAPACITY_TARIFF = "no_capacity_tariff"
 
 
 class SimulationWarning(BaseModel):

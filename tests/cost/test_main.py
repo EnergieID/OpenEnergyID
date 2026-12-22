@@ -5,8 +5,10 @@ import json
 import math
 
 import isodate
+import numpy as np
 import pytest
 
+from openenergyid import const
 from openenergyid.cost import (
     ContractCostSettings,
     CostCalculationError,
@@ -15,7 +17,7 @@ from openenergyid.cost import (
     compute_cost,
 )
 
-from .conftest import make_contract, make_frame
+from .conftest import make_contract, make_contract_with_dropped_index, make_frame
 
 MONTH = isodate.Duration(months=1)
 
@@ -80,6 +82,22 @@ class TestComputeCost:
         assert result.total > 0
         assert not math.isnan(result.total)
 
+    def test_the_minimum_monthly_peak_counts_before_averaging(self) -> None:
+        """A month peaking at 1 kW counts as 2.5 kW in the 12-month average."""
+
+        def capacity(low_kw: float) -> float:
+            frame = make_frame(delivered=0.1, exported=0.0, produced=0.0)
+            month = np.asarray(frame.index.month)
+            peak = np.asarray(frame.index.day == 1) & np.asarray(frame.index.hour == 18)
+            frame.loc[peak, const.ELECTRICITY_DELIVERED] = (
+                np.where(month[peak] % 2 == 1, low_kw, 5.0) / 4
+            )
+            result, _ = compute_cost(frame, _settings())
+            return result.breakdown["distributor"]["capacity"]["total"]
+
+        assert capacity(low_kw=1.0) == pytest.approx(capacity(low_kw=2.5))
+        assert capacity(low_kw=1.0) < capacity(low_kw=3.5)
+
     def test_include_flags_shrink_the_payload(self, year_frame) -> None:
         result, _ = compute_cost(
             year_frame, _settings(include_periods=False, include_breakdown=False)
@@ -113,7 +131,7 @@ class TestComputeCost:
     def test_unregistered_index_is_reported_as_a_cost_error(self, year_frame) -> None:
         from openenergyid.cost import UnknownIndexError
 
-        settings = _settings(make_contract(with_index=True))
+        settings = _settings(make_contract_with_dropped_index())
         with pytest.raises(UnknownIndexError):
             compute_cost(year_frame, settings)
 

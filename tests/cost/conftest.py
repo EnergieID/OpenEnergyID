@@ -95,6 +95,14 @@ def make_contract(
     )
 
 
+def make_contract_with_dropped_index() -> Contract:
+    """A contract whose index was registered when it was validated, and is gone since."""
+    make_index()
+    contract = make_contract(with_index=True)
+    Index.clear()  # restored by `isolate_index_registry`
+    return contract
+
+
 @pytest.fixture
 def simple_contract() -> Contract:
     return make_contract()

@@ -7,6 +7,13 @@ import pandas as pd
 
 from .. import const
 
+SMART_BATTERY_COLUMNS = (
+    const.ELECTRICITY_CURTAILED,
+    const.ELECTRICITY_CHARGED_FROM_GRID,
+    const.ELECTRICITY_DISCHARGED_TO_GRID,
+)
+"""Reported when a smart battery produced them."""
+
 
 def evaluate(
     data: pd.DataFrame, return_frequencies: list[str] | None = None
@@ -57,6 +64,9 @@ class Evaluator:
             self.data[const.ELECTRICITY_CHARGED] = float("NaN")
         if const.ELECTRICITY_DISCHARGED not in self.data.columns:
             self.data[const.ELECTRICITY_DISCHARGED] = float("NaN")
+        for column in SMART_BATTERY_COLUMNS:
+            if column not in self.data.columns:
+                self.data[column] = float("NaN")
 
         # Add electricy_consumed
         self.data[const.ELECTRICITY_CONSUMED] = (
@@ -106,6 +116,7 @@ class Evaluator:
                     const.BATTERY_CYCLES,
                     const.ELECTRICITY_CHARGED,
                     const.ELECTRICITY_DISCHARGED,
+                    *SMART_BATTERY_COLUMNS,
                 ]
             ]
             .dropna(axis=1, how="all")
@@ -128,6 +139,7 @@ class Evaluator:
                         const.BATTERY_CYCLES,
                         const.ELECTRICITY_CHARGED,
                         const.ELECTRICITY_DISCHARGED,
+                        *SMART_BATTERY_COLUMNS,
                     ]
                 ]
                 .dropna(axis=1, how="all")
