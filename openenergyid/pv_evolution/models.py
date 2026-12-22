@@ -105,12 +105,12 @@ class PVWarningCode(StrEnum):
 class PVBaselineSource(StrEnum):
     """How the reference period was chosen."""
 
+    # Given in the input as `baselineStart` / `baselineEnd`.
     CUSTOM = "custom"
-    """Given in the input as `baselineStart` / `baselineEnd`."""
+    # Picked from the data: the earliest clean 12-month window after start-up.
     AUTOMATIC = "automatic"
-    """Picked from the data: the earliest clean 12-month window after start-up."""
+    # The first 12 months of data, used when no window could be picked.
     DEFAULT = "default"
-    """The first 12 months of data, used when no window could be picked."""
 
 
 class PVPerformanceLabel(StrEnum):
@@ -133,8 +133,9 @@ class PVWarning(BaseModel):
 class PVBaselinePeriod(BaseModel):
     """Actual inclusive reference (baseline) period used for the analysis.
 
-    Data before `start` is not analysed, so `start` falls in the year before the first
-    yearly result: a report can show the reference period as the row before it.
+    Data before `start` is not analysed, so no yearly result lies before the reference
+    period: a report can show it as the row above the results. The first result year can
+    overlap the reference period.
     """
 
     start: dt.date
@@ -171,7 +172,8 @@ class PVYearResult(BaseModel):
         default=None,
         description=(
             "`relative_error` judged against the decline expected since the reference "
-            "period. None when `relative_error` is None."
+            "period. None when `relative_error` is None, or when the year has fewer than "
+            "120 days with irradiance."
         ),
     )
 

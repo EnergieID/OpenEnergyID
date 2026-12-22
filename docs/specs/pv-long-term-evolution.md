@@ -68,8 +68,10 @@ production. The output per year is:
 
 The first, partial year is skipped. A complete calendar year that is the reference period
 itself is skipped as well, since it would trivially match. Since days before the reference
-period are not analysed, the reference period always starts in the year before the first
-result, so a report can show `baselinePeriod` as the row before it.
+period are not analysed, no result year lies before it, so a report can show
+`baselinePeriod` as the row above the results. The first result year can overlap the
+reference period: one that starts mid-year runs into the next year, and a custom period of
+several years contains its own first results.
 
 Each year also gets a `label`, its relative error judged against the decline that is
 expected since the reference period:
@@ -85,8 +87,24 @@ The expected decline is 1% per year between the middle of the reference period a
 middle of the year's data: about −2% two years on. The 3-point tolerance holds a year's noise
 and the small step a fit often shows outside its own reference period; without it, most
 healthy systems came out below the line. There is no label for bad data: a meter that
-reports too little and a system that produces too little look the same. The label is null
-when `relativeError` is null. All thresholds are attributes of `LongTermPVAnalyzer`.
+reports too little and a system that produces too little look the same. All thresholds are
+attributes of `LongTermPVAnalyzer`.
+
+An incomplete year is labelled too, once it has 120 days with irradiance: a system that
+stops producing in June should not have to wait for the end of the year, and one missing day
+of irradiance should not hide the label of a finished year. With fewer days the relative
+error mostly reflects which months are present, so the label is null. On 240 complete
+system-years, cut off partway through the year:
+
+| Data up to the end of | Same label as the full year | `severe` | of which the full year was normal or better |
+| --- | ---: | ---: | ---: |
+| February | 46% | 58 | 14 |
+| April | 70% | 18 | 1 |
+| June | 85% | 19 | 1 |
+| August | 90% | 20 | 1 |
+| October | 94% | 17 | 0 |
+
+The label is also null when `relativeError` is null.
 
 `regressionDiagnostics` reports the weights (`coefficient` = `a`, `coefficientHorizontal` =
 `b`, or null without the horizontal series), the intercept (always 0) and the R² of the fit on
@@ -203,13 +221,14 @@ Preferring the earliest window keeps the years of results that a marginally bett
 window would drop; the 18-month cap bounds what can be lost. The tolerance is what made
 the picks agree with a manual review: on two portfolios of 155 systems, 64 of which had a
 hand-picked reference period, the pick gave the same yearly results (within 1 point) as the
-hand-picked period for 57 of the 64. An optional absolute floor (`picker_min_r_squared`,
-off by default) also accepts the earliest window above a fixed R²; at 0.97 it kept
+hand-picked period for 57 of the 64. Optionally, `picker_accept_r_squared` (off by default)
+also accepts the earliest window above a fixed R². It never rejects a window; at 0.97 it kept
 start-up months that the manual review had left out, in a third of the cases.
 
 When no window can be fitted, the default first 12 months are used. Each stretch left out is
 reported in a `reference_data_skipped` warning, with `start`, `end`, `days` and a `reason`:
-`startup` for near-zero production, `better_fit` when a later window fit better.
+`startup` for near-zero production, `better_fit` when a later window fit better, or `custom`
+for the days before an explicit `baselineStart`.
 
 ## What this does not fix
 
@@ -236,6 +255,6 @@ Since 0.8.0:
   the first 12 months, so results change for systems with a poor first year. Pass
   `baselineStart` / `baselineEnd` to keep a period fixed.
 - Days before an explicit `baselineStart` are no longer analysed, so a year before the
-  reference period no longer gets a result.
+  reference period no longer gets a result. A `reference_data_skipped` warning reports them.
 - `baselinePeriod.source`, the yearly `label` and the `reference_data_skipped` warning are
   new; clients that ignore unknown fields are unaffected.

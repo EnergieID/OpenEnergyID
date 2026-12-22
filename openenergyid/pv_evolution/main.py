@@ -31,6 +31,10 @@ from .models import (
 )
 
 
+class _NotEnoughValidDaysError(ValueError):
+    """A reference period has too few valid days to form month-like buckets."""
+
+
 class LongTermPVAnalyzer:
     """Analyze long-term PV production using a month-like baseline regression model.
 
@@ -73,20 +77,24 @@ class LongTermPVAnalyzer:
     """Month starts after the first real day that are tried as reference start."""
     picker_r_squared_tolerance = 0.005
     """The earliest window within this of the best R² wins."""
-    picker_min_r_squared: float | None = None
-    """Optional floor: a window with at least this R² also wins when it is the earliest.
-    Off by default: on real data a floor of 0.97 kept start-up months in the reference
+    picker_accept_r_squared: float | None = None
+    """Optional R² from which a window is accepted outright, so the earliest one that
+    reaches it wins even when a later window fits better. It never rejects a window.
+    Off by default: on real data a value of 0.97 kept start-up months in the reference
     that a manual review left out."""
 
     # Performance label.
     expected_annual_decline = 0.01
     """Expected loss of performance per year since the reference period."""
-    better_margin = 0.02
-    """Relative error above which a year is better than expected."""
-    normal_margin = 0.03
-    """Tolerance below the expected decline that still counts as normal degradation."""
-    severe_margin = 0.10
-    """Shortfall beyond the normal tolerance from which a year is severe."""
+    better_threshold = 0.02
+    """Relative error above which a year is better than expected, measured from zero."""
+    normal_tolerance = 0.03
+    """How far below the expected decline a year still counts as normal degradation."""
+    severe_tolerance = 0.10
+    """How far below the normal tolerance a year can go before it is severe."""
+    minimum_label_days = 120
+    """Days with irradiance a year needs to get a label. With fewer, the relative error
+    mostly reflects which months are present."""
 
     def _prepare_daily_frame(self, input_data: PVLongTermAnalysisInput) -> pd.DataFrame:
         """Normalize validated input into daily local-midnight rows."""
@@ -171,7 +179,19 @@ class LongTermPVAnalyzer:
         Returns the period, how it was chosen, and warnings about the data left out of it.
         """
         if input_data.baseline_start is not None and input_data.baseline_end is not None:
-            return input_data.baseline_start, input_data.baseline_end, PVBaselineSource.CUSTOM, []
+            start, end = input_data.baseline_start, input_data.baseline_end
+            first_day = frame.index[0].date()
+            warnings: list[PVWarning] = []
+            if start > first_day:
+                warnings.append(
+                    self._skipped_warning(
+                        first_day,
+                        start - dt.timedelta(days=1),
+                        "custom",
+                        "before the start of the custom reference period",
+                    )
+                )
+            return start, end, PVBaselineSource.CUSTOM, warnings
 
         picked = self._pick_baseline_period(frame, predictors or [const.SOLAR_RADIATION])
         if picked is not None:
@@ -250,7 +270,7 @@ class LongTermPVAnalyzer:
         Candidates start on the first real day (:meth:`_first_real_day`) and on each of
         the next :attr:`picker_months` month starts. The earliest window within
         :attr:`picker_r_squared_tolerance` of the best R² wins (or, with
-        :attr:`picker_min_r_squared` set, the earliest that reaches it). Preferring early
+        :attr:`picker_accept_r_squared` set, the earliest that reaches it). Preferring early
         windows keeps the years of results a marginally better later window would drop;
         the month cap bounds what can be lost. None when no window can be fitted.
         """
@@ -272,7 +292,7 @@ class LongTermPVAnalyzer:
                 break
             try:
                 *_, r_squared = self._fit_reference(frame, start_day, end_day, predictors)
-            except ValueError:
+            except _NotEnoughValidDaysError:
                 continue
             if not math.isnan(r_squared):
                 fits.append((start_day, end_day, r_squared))
@@ -280,11 +300,11 @@ class LongTermPVAnalyzer:
             return None
 
         best = max(r_squared for _, _, r_squared in fits)
-        floor = self.picker_min_r_squared
+        accept = self.picker_accept_r_squared
         start_day, end_day, r_squared = next(
             fit
             for fit in fits
-            if (floor is not None and fit[2] >= floor)
+            if (accept is not None and fit[2] >= accept)
             or fit[2] >= best - self.picker_r_squared_tolerance
         )
 
@@ -337,22 +357,24 @@ class LongTermPVAnalyzer:
 
         The expected decline is :attr:`expected_annual_decline` per year between the
         middle of the reference period and the middle of the year's data. Down to
-        :attr:`normal_margin` below it is normal degradation; from :attr:`severe_margin`
-        further down it is severe.
+        :attr:`normal_tolerance` below it is normal degradation; more than
+        :attr:`severe_tolerance` further down it is severe. A year with fewer than
+        :attr:`minimum_label_days` days gets no label.
         """
-        if relative_error is None:
+        if relative_error is None or len(year_frame) < self.minimum_label_days:
             return None
-        reference_middle = baseline_start + (baseline_end - baseline_start) / 2
         year_start, year_end = year_frame.index[0].date(), year_frame.index[-1].date()
-        year_middle = year_start + (year_end - year_start) / 2
-        years = max(0.0, (year_middle - reference_middle).days / 365.25)
+        # Ordinals, since halving a timedelta and adding it to a date drops the half day.
+        reference_middle = (baseline_start.toordinal() + baseline_end.toordinal()) / 2
+        year_middle = (year_start.toordinal() + year_end.toordinal()) / 2
+        years = max(0.0, (year_middle - reference_middle) / 365.25)
         expected = -self.expected_annual_decline * years
-        if relative_error > self.better_margin:
+        if relative_error > self.better_threshold:
             return PVPerformanceLabel.BETTER_THAN_EXPECTED
-        normal_floor = expected - self.normal_margin
+        normal_floor = expected - self.normal_tolerance
         if relative_error >= normal_floor:
             return PVPerformanceLabel.NORMAL_DEGRADATION
-        if relative_error >= normal_floor - self.severe_margin:
+        if relative_error >= normal_floor - self.severe_tolerance:
             return PVPerformanceLabel.HIGHER_THAN_NORMAL
         return PVPerformanceLabel.SEVERE
 
@@ -401,7 +423,7 @@ class LongTermPVAnalyzer:
                 feasible_counts.append(bucket_count)
 
         if not feasible_counts:
-            raise ValueError(
+            raise _NotEnoughValidDaysError(
                 "Baseline period must contain enough valid days to form at least 6 "
                 "balanced month-like buckets between 25 and 35 days."
             )
@@ -646,8 +668,8 @@ class LongTermPVAnalyzer:
         )
         warnings.extend(baseline_warnings)
         # Days before the reference period are not analysed: they are start-up, or data
-        # the reference was chosen to leave out. So the reference period falls in the
-        # year before the first result.
+        # the reference was chosen to leave out. So no result year lies before the
+        # reference period, though the first one can overlap it.
         frame = frame[frame.index >= pd.Timestamp(baseline_start, tz=frame.index.tz)]  # type: ignore[attr-defined]
 
         regression, reference, intercept, r_squared = self._fit_reference(
