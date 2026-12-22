@@ -59,7 +59,7 @@ Parameters:
 - `capacity` (kWh)
 - `power` (kW), or `charge_power` and `discharge_power`
 - `initial_charge` (kWh, default `0.0`)
-- `loss_factor` (fraction, default `0.05`)
+- `loss_factor` (fraction, at least 0 and below 1, default `0.05`)
 - `result_resolution` (default `15min`)
 
 ## Output columns (simulator results)

@@ -6,6 +6,9 @@ from pydantic import Field
 
 from ..abstract import BatteryParametersInput
 
+ReplanHours = Literal[1, 2, 3, 4, 6, 12]
+"""The supported hours between plans."""
+
 
 class SmartBatterySimulationInput(BatteryParametersInput):
     """A battery that plans on prices, the capacity tariff and forecasts (beta).
@@ -61,7 +64,7 @@ class SmartBatterySimulationInput(BatteryParametersInput):
             "does. `perfect`: plan knowing them exactly, an upper bound for what the battery could earn."
         ),
     )
-    replan_hours: Literal[1, 2, 3, 4, 6, 12] = Field(
+    replan_hours: ReplanHours = Field(
         4,
         description=(
             "How often the plan is made again with fresh forecasts, in hours. 12 plans at 05:00 and 13:00 "

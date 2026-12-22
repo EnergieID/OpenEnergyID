@@ -25,7 +25,7 @@ same. The result says so in a warning.
 """
 
 import datetime as dt
-from typing import Literal
+from typing import Literal, get_args
 
 import numpy as np
 import pandas as pd
@@ -36,6 +36,7 @@ from ...cost.marginal import MarginalPrices, marginal_prices
 from ...cost.models import ContractCostSettings
 from ...forecast import LoadForecaster, generate_pv_forecast
 from ..abstract import BatterySimulator
+from .models import ReplanHours
 from .planner import InfeasiblePlan, Plan, Planner, PlanningBattery
 
 TOLERANCE = 1e-4
@@ -85,7 +86,7 @@ class SmartBatterySimulator(BatterySimulator):
         allow_export_from_battery: bool = True,
         curtail: bool = True,
         foresight: Literal["forecast", "perfect"] = "forecast",
-        replan_hours: int = 4,
+        replan_hours: ReplanHours = 4,
         capacity_price: float = 0.0,
         peak_floor_kw: float = 0.0,
         seed: int = 0,
@@ -98,6 +99,8 @@ class SmartBatterySimulator(BatterySimulator):
         discharge_power = power if discharge_power is None else discharge_power
         if charge_power is None or discharge_power is None:
             raise ValueError("Supply `power`, or both `charge_power` and `discharge_power`.")
+        if replan_hours not in get_args(ReplanHours):
+            raise ValueError(f"`replan_hours` must be one of {get_args(ReplanHours)}.")
         self.capacity = capacity
         self.charge_power = charge_power
         self.discharge_power = discharge_power
@@ -297,6 +300,7 @@ class SmartBatterySimulator(BatterySimulator):
                 s,
                 month,
                 peaks_kw,
+                # before 13:00 the horizon ends at tonight's midnight, the moment `carry` was planned for
                 carry if not after_publication else 0.0,
                 grid,
                 None if self.allow_grid_charging else f_surplus,

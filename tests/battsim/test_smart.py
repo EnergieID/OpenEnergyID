@@ -12,7 +12,10 @@ from openenergyid import const
 from openenergyid.abstractsim import SimulationWarningCode
 from openenergyid.battsim import BatterySimulationInput
 from openenergyid.battsim.main import get_simulator
-from openenergyid.battsim.selfconsumption import SelfConsumptionBatterySimulator
+from openenergyid.battsim.selfconsumption import (
+    SelfConsumptionBatterySimulationInput,
+    SelfConsumptionBatterySimulator,
+)
 from openenergyid.battsim.smart import (
     SmartBatterySimulationInput,
     SmartBatterySimulator,
@@ -97,6 +100,17 @@ class TestInput:
     def test_rejects_an_unsupported_replan_interval(self) -> None:
         with pytest.raises(ValidationError):
             SmartBatterySimulationInput(capacity=10, power=5, replan_hours=5)
+
+        with pytest.raises(ValueError, match="replan_hours"):
+            _simulator(_site(days=1), replan_hours=0)
+
+    @pytest.mark.parametrize(
+        "input_type", [SmartBatterySimulationInput, SelfConsumptionBatterySimulationInput]
+    )
+    @pytest.mark.parametrize("loss_factor", [-0.1, 1.0, 1.5])
+    def test_rejects_an_impossible_loss_factor(self, input_type, loss_factor: float) -> None:
+        with pytest.raises(ValidationError):
+            input_type(capacity=10, power=5, loss_factor=loss_factor)
 
     def test_factory_builds_the_smart_simulator(self, site: pd.DataFrame) -> None:
         input_ = SmartBatterySimulationInput(capacity=10, power=5, seed=3)

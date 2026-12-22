@@ -2,7 +2,7 @@
 
 Fitted on the hourly day-ahead (day1) and same-day (day0) forecast errors of a panel of Belgian residential PV
 systems, December 2025 to November 2026. The forecasts were made with weather forecasts as issued and a PV model
-fitted per system. Only these aggregate statistics are kept.
+fitted per system. The panel is household data and is not public; only these aggregate statistics are kept.
 
 Per class "season-clearness" (season 0 winter, 1 spring, 2 summer, 3 autumn; clearness bin 0..3, see
 `CLEARNESS_EDGES`) and per lead, all in units of the clear-sky envelope:
@@ -11,6 +11,20 @@ Per class "season-clearness" (season 0 winter, 1 spring, 2 summer, 3 autumn; cle
 * `sigma`: the size of the hour-to-hour error around it, by hours from sunrise or sunset (0, 1, 2, 3, 4+);
 * `phi`: its lag-1 autocorrelation;
 * `rho`: the correlation between the day0 and day1 daily errors of the same day.
+
+To refit, for example for another region, take hourly PV and its day0 and day1 forecasts for a panel of systems over
+at least a year:
+
+1. Per system, compute `pv.clear_sky_envelope`, and per hour the error `(forecast - actual) / envelope`, over the
+   sunlit hours only (envelope above 2% of the day's maximum).
+2. Put each system-day in a class: its season, and its clearness (the day's PV / the day's envelope).
+3. Per class and lead, take each day's mean error, weighted by the envelope. `daily` holds the quantiles of those means.
+4. Subtract the day's mean from its hours. `sigma` is the root mean square of what is left, per hour from sunrise or
+   sunset; `phi` is the pooled lag-1 autocorrelation of it after dividing by its size at that hour.
+5. `rho` is the correlation between the normal scores (ranks mapped to a normal) of the day0 and day1 daily means.
+
+The fit was validated on three folds, split by weather cell: the generated forecasts of the systems left out were
+compared with their real ones on hourly error, bias, daily error and error autocorrelation.
 """
 
 QUANTILES = [

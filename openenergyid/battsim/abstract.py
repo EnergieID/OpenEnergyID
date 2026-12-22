@@ -74,6 +74,8 @@ class BatteryParametersInput(BatterySimulationInputAbstract):
     )
     loss_factor: float = Field(
         0.05,
+        ge=0,
+        lt=1,
         description=(
             "Battery loss factor, applied once on charging and once on discharging: "
             "charging stores (1 - l) of the energy, discharging takes (1 + l) from the "
