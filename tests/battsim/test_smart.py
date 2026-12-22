@@ -17,6 +17,7 @@ from openenergyid.battsim.smart import (
     SmartBatterySimulationInput,
     SmartBatterySimulator,
 )
+from openenergyid.battsim.smart.planner import InfeasiblePlan, Planner, PlanningBattery
 from openenergyid.models import TimeDataFrame
 from openenergyid.sim import FullSimulationInput, run_simulation, simulate_frames
 
@@ -144,6 +145,18 @@ class TestPhysics:
             site[const.ELECTRICITY_PRODUCED] - curtailed,
         )
 
+    def test_curtailment_does_not_change_consumption(self, site: pd.DataFrame) -> None:
+        r = _simulator(site, capacity=0.0).simulation_results
+
+        assert r[const.ELECTRICITY_CURTAILED].sum() > 0
+        before, after = (
+            f[const.ELECTRICITY_DELIVERED]
+            + f[const.ELECTRICITY_PRODUCED]
+            - f[const.ELECTRICITY_EXPORTED]
+            for f in (site, r)
+        )
+        np.testing.assert_allclose(after, before, atol=1e-9)
+
     def test_missing_intervals_pass_through_with_the_battery_idle(self) -> None:
         frame = _site(days=10)
         gap = frame.index[96 * 8 : 96 * 8 + 8]
@@ -156,7 +169,56 @@ class TestPhysics:
         assert (r.loc[gap, const.ELECTRICITY_DISCHARGED] == 0).all()
 
 
+class TestPlanner:
+    BATTERY = PlanningBattery(capacity=10, charge_max=1.25, discharge_max=1.25, loss=0.05, wear=0.0)
+
+    @pytest.mark.parametrize("capacity_price", [0.0, 4.0])
+    def test_offtake_cheaper_than_injection_is_bounded(self, capacity_price: float) -> None:
+        n = 96
+        load, pv = np.full(n, 0.2), np.full(n, 0.5)
+
+        plan = Planner(self.BATTERY, 0.25, capacity_price).plan(
+            load,
+            pv,
+            np.full(n, -0.10),
+            np.full(n, 0.03),
+            0.0,
+            month=np.zeros(n, dtype=int),
+            peak_min=np.zeros(1),
+        )
+
+        assert plan.gi.max() <= 0.2 + 1.25 + 1e-9
+        np.testing.assert_allclose(
+            plan.gi - plan.ge, load - pv + plan.k + plan.c - plan.d, atol=1e-6
+        )
+
+    def test_an_impossible_plan_is_infeasible(self) -> None:
+        n = 4
+        with pytest.raises(InfeasiblePlan):
+            Planner(self.BATTERY, 0.25).plan(
+                np.ones(n), np.zeros(n), np.ones(n), np.zeros(n), 0.0, grid_max=0.5
+            )
+
+    def test_another_failure_is_not_reported_as_infeasible(self) -> None:
+        n = 4
+        planner = Planner(self.BATTERY, 0.25)
+        planner._highs.setOptionValue("time_limit", 0.0)
+
+        with pytest.raises(RuntimeError, match="failed") as excinfo:
+            planner.plan(np.ones(n), np.zeros(n), np.ones(n), np.zeros(n), 0.0)
+        assert not isinstance(excinfo.value, InfeasiblePlan)
+
+
 class TestValue:
+    @pytest.mark.parametrize("capacity_price", [0.0, 4.0])
+    def test_runs_on_a_negative_offtake_price(self, capacity_price: float) -> None:
+        frame = _site(days=10)
+        frame[const.PRICE_ELECTRICITY_DELIVERED] = -0.10
+
+        r = _simulator(frame, capacity_price=capacity_price).simulation_results
+
+        assert r[const.ELECTRICITY_CHARGED_FROM_GRID].sum() > 0
+
     def test_perfect_foresight_beats_forecasts_beats_self_consumption(
         self, site: pd.DataFrame, forecast_run: pd.DataFrame
     ) -> None:

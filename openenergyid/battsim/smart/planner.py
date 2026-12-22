@@ -16,7 +16,10 @@ subject to
   the self-consumption battery);
 * power: `c_t / c_max + d_t / d_max <= 1`: charging and discharging share the interval;
 * site balance: `gi_t - ge_t = load_t - (pv_t - k_t) + c_t - d_t`;
-* grid limit `gi_t, ge_t <= G`, and peaks `gi_t / dt <= P_m` with `P_m >= ` the month's peak so far;
+* grid: `gi_t` and `ge_t` stay under what the site and the battery can take or give, and under the grid limit
+  `G` if there is one. Without these bounds, offtake cheaper than injection would make importing and exporting
+  at once an endless profit;
+* peaks `gi_t / dt <= P_m` with `P_m >= ` the month's peak so far;
 
 and minimises `sum(p_off gi - p_inj ge + wear d) + capacity price * sum(P_m)`.
 
@@ -30,6 +33,11 @@ import highspy
 import numpy as np
 
 INF = highspy.kHighsInf
+INFEASIBLE = (
+    highspy.HighsModelStatus.kInfeasible,
+    # presolve's undecided answer: every cost is bounded here, so it can only mean infeasible
+    highspy.HighsModelStatus.kUnboundedOrInfeasible,
+)
 
 
 @dataclass(frozen=True)
@@ -165,6 +173,10 @@ class Planner:
         n_cols, n_rows, nm, start, index, value = self._matrix(n, month_of)
 
         g = INF if grid_max is None else grid_max
+        load, pv = np.asarray(load, dtype=float), np.asarray(pv, dtype=float)
+        # curtailing PV leaves the whole load to the grid
+        gi_max = np.maximum(load - (0.0 if curtail else pv) + b.charge_max, 0.0)
+        ge_max = np.maximum(pv - load + b.discharge_max, 0.0)
         upper = np.concatenate(
             [
                 np.full(n, b.charge_max)
@@ -174,8 +186,8 @@ class Planner:
                 if discharge_max is None
                 else np.minimum(discharge_max, b.discharge_max),
                 np.full(n, b.capacity),
-                np.full(n, g),
-                np.full(n, g),
+                np.minimum(gi_max, g),
+                np.minimum(ge_max, g),
                 np.maximum(pv, 0.0) if curtail else np.zeros(n),
                 np.full(nm, INF),
             ]
@@ -200,7 +212,7 @@ class Planner:
         row_hi = np.zeros(n_rows)
         row_lo[:n] = 0.0
         row_lo[0] = row_hi[0] = s0
-        row_lo[n : 2 * n] = row_hi[n : 2 * n] = np.asarray(load) - np.asarray(pv)
+        row_lo[n : 2 * n] = row_hi[n : 2 * n] = load - pv
         if n_rows > 2 * n and b.charge_max > 0 and b.discharge_max > 0:
             row_hi[2 * n : 3 * n] = 1.0
 
@@ -214,8 +226,11 @@ class Planner:
         h.clearSolver()
         h.passModel(lp)
         h.run()
-        if h.getModelStatus() != highspy.HighsModelStatus.kOptimal:
-            raise InfeasiblePlan(h.modelStatusToString(h.getModelStatus()))
+        status = h.getModelStatus()
+        if status in INFEASIBLE:
+            raise InfeasiblePlan(h.modelStatusToString(status))
+        if status != highspy.HighsModelStatus.kOptimal:
+            raise RuntimeError(f"The battery plan failed: {h.modelStatusToString(status)}.")
         solution = h.getSolution()
         x = np.clip(np.asarray(solution.col_value), 0.0, None)
         duals = np.asarray(solution.row_dual)
