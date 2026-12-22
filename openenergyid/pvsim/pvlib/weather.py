@@ -10,7 +10,7 @@ import datetime as dt
 import threading
 import time
 import typing
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 
 import pandas as pd
@@ -323,3 +323,195 @@ async def get_weather(
         retry_count,
         retry_backoff_seconds,
     )
+
+
+SUPPLIED_WEATHER_REQUIRED_COLUMNS = ("ghi", "dni", "dhi")
+"""Irradiance columns (W/m²) a supplied weather frame must have."""
+
+SUPPLIED_WEATHER_OPTIONAL_COLUMNS = ("temp_air", "wind_speed")
+"""Columns a supplied weather frame may have; pvlib uses 20 °C and 0 m/s without them."""
+
+MAX_GAP_HOURS = 3
+"""Longest run of missing hours in supplied weather that is interpolated rather than refused."""
+
+
+def _hourly_supplied_weather(
+    frame: pd.DataFrame,
+    start: dt.date,
+    end: dt.date,
+    tz: str,
+    max_gap_hours: int = MAX_GAP_HOURS,
+) -> pd.DataFrame:
+    """Supplied hourly weather on a complete hourly grid over the simulated period.
+
+    Each value is the mean of the hour that ends at its timestamp, so the grid runs from
+    one hour after ``start`` up to and including ``end`` (both local midnight in ``tz``).
+    Runs of up to ``max_gap_hours`` missing hours are interpolated in time. An optional
+    column without a single value in the period is dropped, as if it was not supplied.
+
+    Raises:
+        ValueError: on a missing or unknown column, missing coverage of the period, or a
+            longer gap.
+    """
+    columns = set(frame.columns)
+    missing = [col for col in SUPPLIED_WEATHER_REQUIRED_COLUMNS if col not in columns]
+    if missing:
+        raise ValueError(f"Supplied weather lacks the column(s) {', '.join(missing)}.")
+    allowed = set(SUPPLIED_WEATHER_REQUIRED_COLUMNS) | set(SUPPLIED_WEATHER_OPTIONAL_COLUMNS)
+    unknown = sorted(columns - allowed)
+    if unknown:
+        raise ValueError(
+            f"Supplied weather has unknown column(s) {', '.join(unknown)}; "
+            f"allowed are {', '.join(sorted(allowed))}."
+        )
+
+    index = typing.cast(pd.DatetimeIndex, frame.index)
+    if index.tz is None:
+        raise ValueError("Supplied weather needs a timezone-aware index.")
+    weather = frame.tz_convert(tz).sort_index()
+    weather = weather[~weather.index.duplicated(keep="last")].astype(float)
+
+    first = pd.Timestamp(start, tz=tz) + pd.Timedelta(hours=1)
+    last = pd.Timestamp(end, tz=tz)
+    grid = pd.date_range(first, last, freq="1h")
+    off_grid = weather.index.difference(grid)
+    off_grid = off_grid[(off_grid >= first) & (off_grid <= last)]
+    if len(off_grid) > 0:
+        raise ValueError(
+            f"Supplied weather must be hourly; {off_grid[0].isoformat()} is not on the hour."
+        )
+
+    weather = weather.reindex(grid)
+    if weather.empty:
+        raise ValueError("Supplied weather is empty for the simulated period.")
+    empty_optional = [
+        col
+        for col in SUPPLIED_WEATHER_OPTIONAL_COLUMNS
+        if col in weather.columns and weather[col].isna().all()
+    ]
+    weather = weather.drop(columns=empty_optional)
+    filled = weather.interpolate(method="time", limit_area="inside")
+    for column in weather.columns:
+        missing_hours = weather[column].isna()
+        if not missing_hours.any():
+            continue
+        runs = (missing_hours != missing_hours.shift()).cumsum()[missing_hours]
+        for _, run in runs.groupby(runs):
+            run_start, run_end = run.index[0], run.index[-1]
+            at_edge = run_start == grid[0] or run_end == grid[-1]
+            if at_edge or len(run) > max_gap_hours:
+                interval_start = (run_start - pd.Timedelta(hours=1)).isoformat()
+                raise ValueError(
+                    f"Supplied weather lacks {column} for {len(run)} hour(s) from "
+                    f"{interval_start} to {run_end.isoformat()}"
+                    + (
+                        " at the edge of the simulated period."
+                        if at_edge
+                        else f"; at most {max_gap_hours} missing hours are interpolated."
+                    )
+                )
+    return filled
+
+
+def prepare_supplied_weather(
+    frame: pd.DataFrame,
+    start: dt.date,
+    end: dt.date,
+    tz: str,
+    max_gap_hours: int = MAX_GAP_HOURS,
+) -> pd.DataFrame:
+    """Turn supplied hourly weather into the quarter-hourly frame the simulation runs on.
+
+    ``frame`` holds hourly values, each the mean of the hour that ends at its timestamp
+    (irradiance in W/m²). Each value is placed at the middle of its hour, interpolated in
+    time to quarter hours, and clipped to ``[start, end)``. The first and last quarter
+    hours, before the first and after the last hour's middle, take the nearest value.
+
+    Args:
+        frame: Weather with columns ``ghi``, ``dni``, ``dhi`` and optionally ``temp_air``
+            and ``wind_speed``, on a timezone-aware hourly index.
+        start: Start date (inclusive), local to ``tz``.
+        end: End date (exclusive), local to ``tz``.
+        tz: Timezone of the simulated location.
+        max_gap_hours: Longest run of missing hours that is interpolated.
+
+    Raises:
+        ValueError: when the weather does not cover the period, has a longer gap, or has a
+            missing or unknown column.
+    """
+    hourly = _hourly_supplied_weather(frame, start, end, tz, max_gap_hours)
+    hourly_index = typing.cast(pd.DatetimeIndex, hourly.index)
+    centred = hourly.set_axis(hourly_index - pd.Timedelta(minutes=30))
+    quarter_index = pd.date_range(
+        pd.Timestamp(start, tz=tz), pd.Timestamp(end, tz=tz), freq="15min"
+    )[:-1]
+    # The hours' middles run from 00:30 to 23:30, so interpolation leaves the edges of the
+    # period empty: bfill gives 00:00 and 00:15 the first value, ffill gives 23:45 the last.
+    weather = (
+        centred.reindex(centred.index.union(quarter_index))
+        .interpolate(method="time", limit_area="inside")
+        .reindex(quarter_index)
+        .ffill()
+        .bfill()
+    )
+    irradiance = list(SUPPLIED_WEATHER_REQUIRED_COLUMNS)
+    weather[irradiance] = weather[irradiance].clip(lower=0.0)
+    weather.index.name = None
+    return weather
+
+
+def monthly_scaling_factors(
+    frame: pd.DataFrame,
+    monthly_normal_ghi: typing.Mapping[int, float],
+    start: dt.date,
+    end: dt.date,
+    tz: str,
+    max_gap_hours: int = MAX_GAP_HOURS,
+) -> dict[pd.Period, float]:
+    """Per-month factors that scale production on supplied weather to a normal year.
+
+    The factor of a month is its normal global horizontal irradiation divided by the
+    irradiation of the supplied weather in that month. A month only partly inside
+    ``[start, end)`` is compared with the normal pro rata to the hours it covers.
+
+    Scaling production by an irradiance ratio is an approximation: the irradiance on the
+    tilted panels, and with it the production, does not change in exactly the same
+    proportion as the horizontal irradiance. Over a month the difference is small.
+
+    Args:
+        frame: Supplied hourly weather, as for :func:`prepare_supplied_weather`.
+        monthly_normal_ghi: Normal global horizontal irradiation per calendar month
+            (1 to 12), in kWh/m².
+        start: Start date (inclusive), local to ``tz``.
+        end: End date (exclusive), local to ``tz``.
+        tz: Timezone of the simulated location.
+        max_gap_hours: Longest run of missing hours that is interpolated.
+
+    Returns:
+        A factor per month, keyed by its monthly period.
+
+    Raises:
+        ValueError: when a month lacks a normal or the supplied weather has no irradiance
+            in a month.
+    """
+    hourly = _hourly_supplied_weather(frame, start, end, tz, max_gap_hours)
+    # Each hour belongs to the month in which it starts.
+    hour_starts = typing.cast(pd.DatetimeIndex, hourly.index) - pd.Timedelta(hours=1)
+    months = hour_starts.tz_localize(None).to_period("M")
+    ghi_kwh = (hourly["ghi"] / 1000).groupby(months).sum()
+    hours = Counter(months)
+
+    factors: dict[pd.Period, float] = {}
+    for month, actual in ghi_kwh.items():
+        month = typing.cast(pd.Period, month)
+        normal = monthly_normal_ghi.get(month.month)
+        if normal is None:
+            raise ValueError(f"monthly_normal_ghi lacks month {month.month}.")
+        if actual <= 0:
+            raise ValueError(f"Supplied weather has no irradiance in {month}.")
+        month_start = month.start_time.tz_localize(tz)
+        month_end = (month + 1).start_time.tz_localize(tz)
+        hours_in_month = (month_end - month_start) / pd.Timedelta(hours=1)
+        expected = normal * hours[month] / hours_in_month
+        factors[month] = float(expected / actual)
+    return factors
