@@ -141,8 +141,9 @@ class SmartBatterySimulator(BatterySimulator):
             )
         return marginal_prices(self.data.index, self.cost, offtake_kwh)
 
-    def _site(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
-        """Consumption and PV to plan with, the actual PV production (or None), and the missing intervals."""
+    def _site(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]:
+        """Consumption and PV to plan with, where the balance and the consumption are unknown, and whether
+        there is production data."""
         data = self.data
         delivered = data[const.ELECTRICITY_DELIVERED]
         exported = (
@@ -157,6 +158,7 @@ class SmartBatterySimulator(BatterySimulator):
             and not data[const.ELECTRICITY_PRODUCED].isna().all()
         )
         if has_production:
+            unknown_load = missing | data[const.ELECTRICITY_PRODUCED].isna().to_numpy()
             pv = data[const.ELECTRICITY_PRODUCED].fillna(0.0).clip(lower=0).to_numpy()
             load = gi + pv - ge
             hidden = load < -TOLERANCE
@@ -176,8 +178,8 @@ class SmartBatterySimulator(BatterySimulator):
                     "unknown: the battery plans with offtake and injection instead (the net it sees is "
                     "the same). The forecasts, and with them the result, are less accurate."
                 )
-            pv, load = ge, gi
-        return load, pv, missing, has_production
+            pv, load, unknown_load = ge, gi, missing
+        return load, pv, missing, unknown_load, has_production
 
     def _warn_net_forecast(self, message: str) -> None:
         self.warnings.append(
@@ -204,9 +206,10 @@ class SmartBatterySimulator(BatterySimulator):
         index = self.data.index
         n = len(index)
         hours = (index[1] - index[0]) / dt.timedelta(hours=1) if n > 1 else 0.25
-        load, pv, missing, has_production = self._site()
+        load, pv, missing, unknown_load, has_production = self._site()
 
         delivered = self.data[const.ELECTRICITY_DELIVERED]
+        metered_kw = delivered.to_numpy(dtype=float) / hours
         exported_in = (
             self.data[const.ELECTRICITY_EXPORTED]
             if const.ELECTRICITY_EXPORTED in self.data.columns
@@ -225,7 +228,9 @@ class SmartBatterySimulator(BatterySimulator):
             load_fc = None
             pv_day0 = pv_day1 = pv
         else:
-            load_fc = LoadForecaster(pd.Series(load, index=index), self.timezone, cap=grid)
+            # a gap is unknown, not zero: the forecaster fills it with what it expected
+            known_load = pd.Series(np.where(unknown_load, np.nan, load), index=index)
+            load_fc = LoadForecaster(known_load, self.timezone, cap=grid)
             pv_day0, pv_day1 = self._pv_forecasts(pv)
 
         battery = PlanningBattery(
@@ -255,6 +260,13 @@ class SmartBatterySimulator(BatterySimulator):
         month_peak: dict[int, float] = {}
         target: dict[int, float] = {}
         grid_cap = np.inf if grid is None else grid
+
+        def count_peak(month_i: int, kw: float) -> None:
+            """The month's peak is now at least `kw`: staying below it no longer saves anything."""
+            peak = max(month_peak.get(month_i, prices.peak_floor_kw), kw)
+            month_peak[month_i] = peak
+            target[month_i] = max(target.get(month_i, peak), peak)
+
         while t < n:
             d0 = day_codes[t]
             after_publication = local_hour[t] >= PUBLICATION_HOUR
@@ -312,6 +324,8 @@ class SmartBatterySimulator(BatterySimulator):
                 i = t + j
                 if missing[i]:  # the balance is unknown: the battery idles
                     out[i] = (0.0, 0.0, s, 0.0, 0.0, 0.0)
+                    if plan_peaks and not np.isnan(metered_kw[i]):  # but its offtake is billed
+                        count_peak(int(month_code[i]), metered_kw[i])
                     continue
                 pc, pdis, value = plan.c[j], plan.d[j], plan.value[j]
                 na = load[i] - pv[i]
@@ -349,10 +363,7 @@ class SmartBatterySimulator(BatterySimulator):
                 s = min(max(s + (1 - loss) * c - (1 + loss) * d, 0.0), cap)
                 out[i] = (c, d, s, gi, ge, k)
                 if plan_peaks:
-                    month_i = int(month_code[i])
-                    peak = max(month_peak.get(month_i, prices.peak_floor_kw), gi / hours)
-                    month_peak[month_i] = peak
-                    target[month_i] = max(target.get(month_i, peak), peak)
+                    count_peak(int(month_code[i]), gi / hours)
             t += step
 
         return self._result(out, load, pv, missing, delivered, exported_in, has_production)

@@ -7,10 +7,10 @@ import pytest
 from openenergyid.forecast import (
     LoadForecaster,
     clear_sky_envelope,
-    downscale_pv,
     generate_pv_forecast,
 )
 from openenergyid.forecast.load import WARM_UP_DAYS
+from openenergyid.forecast.pv import _downscale_pv
 
 TZ = "Europe/Brussels"
 
@@ -72,7 +72,7 @@ class TestPvForecast:
         ).clip(lower=0)
         offtake = pd.Series(0.05, index)
 
-        pv = downscale_pv(pv_hourly, offtake, injection)
+        pv = _downscale_pv(pv_hourly, offtake, injection)
 
         np.testing.assert_allclose(pv.resample("1h").sum().to_numpy(), pv_hourly.to_numpy())
         assert (offtake + pv - injection >= -1e-9).all()
@@ -105,6 +105,25 @@ class TestLoadForecast:
             LoadForecaster(load, TZ).forecast(issue, issue + 96),
             LoadForecaster(changed, TZ).forecast(issue, issue + 96),
         )
+
+    @pytest.mark.parametrize("days", [(1,), (21,), (19, 20, 21)])
+    def test_a_gap_does_not_change_later_forecasts(self, days) -> None:
+        load = _load()
+        gappy = load.copy()
+        gappy[np.isin(np.arange(len(load)) // 96, days)] = np.nan
+        whole, holed = LoadForecaster(load, TZ), LoadForecaster(gappy, TZ)
+
+        for day in range(22, 42):
+            issue = 96 * day
+            np.testing.assert_allclose(
+                holed.forecast(issue, issue + 96), whole.forecast(issue, issue + 96), atol=1e-9
+            )
+
+    def test_the_first_days_forecast_something_in_a_gap(self) -> None:
+        load = _load()
+        load.iloc[96 * 2 : 96 * 3] = np.nan
+
+        assert LoadForecaster(load, TZ).forecast(96 * 2, 96 * 3).min() > 0
 
     def test_respects_the_cap(self) -> None:
         load = _load()

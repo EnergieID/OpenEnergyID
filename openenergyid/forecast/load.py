@@ -33,7 +33,7 @@ class LoadForecaster:
     """Zoom-in consumption forecasts for one quarter-hourly series, issued at any of its quarters.
 
     Args:
-        load: Consumption per quarter-hour, tz-aware index.
+        load: Consumption per quarter-hour, tz-aware index. NaN where unknown.
         timezone: The local timezone, which sets days, weekends and the quarter of the day.
         alpha: How the rest of today follows the surprise so far (0: ignore it, 1: catch up, < 0: follow it).
         cap: An upper bound per quarter (same unit as `load`), e.g. what the grid connection allows.
@@ -56,17 +56,14 @@ class LoadForecaster:
             pd.DataFrame({"v": self.actual, "day": self.day_of, "slot": self.slot_of})
             .pivot_table(index="day", columns="slot", values="v", aggfunc="first")
             .reindex(index=range(len(self.days)), columns=range(SLOTS))
-            .interpolate(axis=1, limit_direction="both")
-            .fillna(0.0)
         )
-        self.matrix = matrix.to_numpy()
+        self.matrix = matrix.to_numpy(dtype=float, copy=True)
         weekend = np.array([pd.Timestamp(d).dayofweek >= 5 for d in self.days])
         # profile[d, k]: the zoom-in day for day d, of kind k (0 weekday, 1 weekend), from days before d
         self.profile = np.zeros((len(self.days), 2, SLOTS))
-        for kind in (0, 1):
-            same = np.flatnonzero(weekend == bool(kind))
-            for d in range(len(self.days)):
-                before = same[same < d]
+        for d in range(len(self.days)):
+            for kind in (0, 1):
+                before = np.flatnonzero(weekend[:d] == bool(kind))
                 if len(before) == 0:
                     continue
                 recent = self.matrix[before[-TOTAL_DAYS:]]
@@ -75,7 +72,26 @@ class LoadForecaster:
                 shares = _blocks(recent.sum(axis=0)) / max(recent.sum(), 1e-9)
                 shape = longer / np.repeat(_blocks(longer), BLOCK_QUARTERS).clip(1e-9)
                 self.profile[d, kind] = total * np.repeat(shares, BLOCK_QUARTERS) * shape
+            self._fill_gaps(d, int(weekend[d]))  # before a later day learns from this one
+        self.actual = np.where(
+            np.isnan(self.actual), self.matrix[self.day_of, self.slot_of], self.actual
+        )
         self.kind = weekend.astype(int)
+
+    def _fill_gaps(self, d: int, kind: int) -> None:
+        """Fill the missing quarters of day `d` with the profile expected for it, so that a gap teaches nothing.
+
+        Without earlier days of its kind, the other kind's profile serves; without any, the day's own quarters.
+        """
+        day = self.matrix[d]
+        gap = np.isnan(day)
+        if not gap.any():
+            return
+        for profile in (self.profile[d, kind], self.profile[d, 1 - kind]):
+            if profile.any():
+                day[gap] = profile[gap]
+                return
+        day[:] = pd.Series(day).interpolate(limit_direction="both").fillna(0.0)
 
     def forecast(self, issue: int, stop: int) -> np.ndarray:
         """Forecast quarters `issue .. stop-1` (positions in `load`), knowing only what came before `issue`."""

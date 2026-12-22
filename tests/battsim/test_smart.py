@@ -274,6 +274,33 @@ class TestPeakShaving:
         assert (before == 6.0).all()
         assert (after <= 2.5 + 1e-6).all()
 
+    @pytest.mark.parametrize("days", [(3,), (12,), (12, 13, 14)])
+    @pytest.mark.parametrize("whole_day", [False, True])
+    def test_an_offtake_gap_does_not_cost_the_peak_shaving(self, days, whole_day: bool) -> None:
+        frame = self._spiky()
+        gap = np.isin((frame.index - frame.index[0]).days, days)
+        gap &= whole_day | (frame.index.hour == 18)
+        frame.loc[gap, const.ELECTRICITY_DELIVERED] = np.nan
+
+        r = _simulator(frame, capacity_price=4.0, peak_floor_kw=2.5).simulation_results
+
+        assert r[const.ELECTRICITY_DELIVERED].max() * 4 <= 2.5 + 1e-6
+
+    def test_a_metered_peak_in_an_injection_gap_counts(self) -> None:
+        """The battery cannot shave it, and then has no reason to stay below it that month."""
+        frame = self._spiky()
+        gap = (frame.index.day == 13) & (frame.index.month == 1) & (frame.index.hour == 18)
+        frame.loc[gap, const.ELECTRICITY_EXPORTED] = np.nan
+
+        r = _simulator(frame, capacity_price=4.0, peak_floor_kw=2.5).simulation_results
+
+        kw = r[const.ELECTRICITY_DELIVERED] * 4
+        january = frame.index.month == 1
+        assert kw[january & (frame.index.day < 13)].max() <= 2.5 + 1e-6
+        assert kw[gap].max() == 6.0
+        assert r.loc[january & (frame.index.day > 14), const.ELECTRICITY_DISCHARGED].sum() < 1e-6
+        assert kw[~january].max() <= 2.5 + 1e-6
+
     def test_no_capacity_tariff_means_no_shaving_and_a_warning(self) -> None:
         frame = self._spiky()
         simulator = _simulator(frame, capacity_price=0.0, wear_cost=0.0)

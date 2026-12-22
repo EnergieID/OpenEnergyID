@@ -137,7 +137,7 @@ def generate_pv_forecast(
     return pd.DataFrame({lead: calibrate(forecast[lead], actual, timezone) for lead in LEADS})
 
 
-def downscale_pv(pv_hourly: pd.Series, offtake: pd.Series, injection: pd.Series) -> pd.Series:
+def _downscale_pv(pv_hourly: pd.Series, offtake: pd.Series, injection: pd.Series) -> pd.Series:
     """Spread hourly PV over its quarter-hours: at least what the grid meter proves, the rest evenly.
 
     Each quarter first gets the PV the meter proves (`max(injection - offtake, 0)`, scaled down if it exceeds

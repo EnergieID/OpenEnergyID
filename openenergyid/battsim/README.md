@@ -158,6 +158,12 @@ injection, it plans with offtake as consumption and injection as PV. The net tha
 but the forecasts are less accurate. The result then carries a `no_production_data_net_forecast` warning, as it
 does when the site injects more than its known production in more than 1% of the intervals.
 
+### Gaps in the data
+
+The battery idles in an interval without offtake or injection data, because the balance is unknown there. If the
+offtake is known, it still counts for the month's peak, as it does on the bill. The consumption forecast fills a
+gap with what it expected at that moment, so a gap does not lower later forecasts.
+
 ### Financial projection
 
 A financial projection re-simulates every year with the degraded battery. A smart battery is slower to
