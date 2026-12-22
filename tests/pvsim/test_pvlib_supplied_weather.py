@@ -9,6 +9,7 @@ from openenergyid import const
 from openenergyid.models import TimeDataFrame
 from openenergyid.pvsim.pvlib import main as pvlib_main_module
 from openenergyid.pvsim.pvlib.main import PVLibSimulationInput, PVLibSimulator
+from openenergyid.pvsim.pvlib.models import to_pv
 from openenergyid.pvsim.pvlib.weather import (
     monthly_scaling_factors,
     prepare_supplied_weather,
@@ -103,6 +104,24 @@ def test_local_period_across_a_dst_change() -> None:
 
     assert len(weather) == 92
     assert str(weather.index.tz) == tz
+    before = weather.index.get_loc(pd.Timestamp("2024-03-31 01:45+01:00"))
+    assert weather.index[before + 1].isoformat() == "2024-03-31T03:00:00+02:00"
+
+
+def test_local_period_across_the_autumn_dst_change() -> None:
+    tz = "Europe/Brussels"
+    weather = prepare_supplied_weather(
+        _hourly_weather("2024-10-27", "2024-10-28", tz=tz),
+        dt.date(2024, 10, 27),
+        dt.date(2024, 10, 28),
+        tz,
+    )
+
+    assert len(weather) == 100
+    assert weather.index.is_unique
+    stamps = [stamp.isoformat() for stamp in weather.index]
+    assert "2024-10-27T02:00:00+02:00" in stamps
+    assert "2024-10-27T02:00:00+01:00" in stamps
 
 
 def test_weather_beyond_the_period_is_ignored() -> None:
@@ -146,6 +165,22 @@ def test_off_hour_timestamps_are_refused() -> None:
     hourly.index = hourly.index - pd.Timedelta(minutes=30)
 
     with pytest.raises(ValueError, match="must be hourly"):
+        prepare_supplied_weather(hourly, dt.date(2024, 6, 1), dt.date(2024, 6, 2), "UTC")
+
+
+def test_partly_filled_optional_column_keeps_the_gap_rule() -> None:
+    hourly = _hourly_weather("2024-06-01", "2024-06-02", temp_air=15.0)
+    hourly.loc[hourly.index[5:9], "temp_air"] = None  # four hours
+
+    with pytest.raises(ValueError, match="lacks temp_air for 4 hour"):
+        prepare_supplied_weather(hourly, dt.date(2024, 6, 1), dt.date(2024, 6, 2), "UTC")
+
+
+def test_empty_required_column_is_refused() -> None:
+    hourly = _hourly_weather("2024-06-01", "2024-06-02")
+    hourly["dhi"] = float("nan")
+
+    with pytest.raises(ValueError, match="lacks dhi for 24 hour"):
         prepare_supplied_weather(hourly, dt.date(2024, 6, 1), dt.date(2024, 6, 2), "UTC")
 
 
@@ -227,6 +262,46 @@ def test_supplied_weather_is_not_downloaded(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert len(energy) == 96
     assert energy.sum() > 0
+
+
+@pytest.mark.parametrize("empty", ["temp_air", "wind_speed"])
+def test_empty_optional_column_counts_as_left_out(empty: str) -> None:
+    columns = {"temp_air": 5.0, "wind_speed": 3.0}
+    hourly = _hourly_weather("2024-06-01", "2024-06-02", **columns)
+    hourly[empty] = float("nan")
+
+    def simulate(weather: pd.DataFrame) -> pd.Series:
+        return PVLibSimulator.from_pydantic(_input("2024-06-01", "2024-06-02", weather)).simulate()
+
+    pd.testing.assert_series_equal(simulate(hourly), simulate(hourly.drop(columns=empty)))
+
+
+def test_simulator_refuses_weather_that_is_not_quarter_hourly() -> None:
+    input_ = _input("2024-06-01", "2024-06-02", None)
+    modelchain = to_pv(input_.modelchain)
+
+    with pytest.raises(ValueError, match="15-minute"):
+        PVLibSimulator(
+            input_.start,
+            input_.end,
+            modelchain,
+            weather=_hourly_weather("2024-06-01", "2024-06-02"),
+        )
+
+
+@pytest.mark.parametrize(
+    ("start", "end"), [("2024-03-31", "2024-04-01"), ("2024-10-27", "2024-10-28")]
+)
+def test_simulator_accepts_quarter_hours_across_a_dst_change(start: str, end: str) -> None:
+    tz = "Europe/Brussels"
+    input_ = _input(start, end, None, tz)
+    weather = prepare_supplied_weather(
+        _hourly_weather(start, end, tz=tz), input_.start, input_.end, tz
+    )
+
+    simulator = PVLibSimulator(input_.start, input_.end, to_pv(input_.modelchain), weather=weather)
+
+    assert len(simulator.simulate()) == len(weather)
 
 
 def test_monthly_scaling_factors_compare_with_the_normal() -> None:

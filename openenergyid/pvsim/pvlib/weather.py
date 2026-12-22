@@ -346,7 +346,8 @@ def _hourly_supplied_weather(
 
     Each value is the mean of the hour that ends at its timestamp, so the grid runs from
     one hour after ``start`` up to and including ``end`` (both local midnight in ``tz``).
-    Runs of up to ``max_gap_hours`` missing hours are interpolated in time.
+    Runs of up to ``max_gap_hours`` missing hours are interpolated in time. An optional
+    column without a single value in the period is dropped, as if it was not supplied.
 
     Raises:
         ValueError: on a missing or unknown column, missing coverage of the period, or a
@@ -383,6 +384,12 @@ def _hourly_supplied_weather(
     weather = weather.reindex(grid)
     if weather.empty:
         raise ValueError("Supplied weather is empty for the simulated period.")
+    empty_optional = [
+        col
+        for col in SUPPLIED_WEATHER_OPTIONAL_COLUMNS
+        if col in weather.columns and weather[col].isna().all()
+    ]
+    weather = weather.drop(columns=empty_optional)
     filled = weather.interpolate(method="time", limit_area="inside")
     for column in weather.columns:
         missing_hours = weather[column].isna()
@@ -438,6 +445,8 @@ def prepare_supplied_weather(
     quarter_index = pd.date_range(
         pd.Timestamp(start, tz=tz), pd.Timestamp(end, tz=tz), freq="15min"
     )[:-1]
+    # The hours' middles run from 00:30 to 23:30, so interpolation leaves the edges of the
+    # period empty: bfill gives 00:00 and 00:15 the first value, ffill gives 23:45 the last.
     weather = (
         centred.reindex(centred.index.union(quarter_index))
         .interpolate(method="time", limit_area="inside")

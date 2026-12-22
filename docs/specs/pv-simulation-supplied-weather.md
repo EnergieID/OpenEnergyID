@@ -27,9 +27,9 @@ of a normal year. Without either, nothing changes.
 ### Supplied weather
 
 A `TimeDataFrame` with columns `ghi`, `dni` and `dhi` (W/m², required) and `temp_air` (°C)
-and `wind_speed` (m/s, optional; pvlib uses 20 °C and 0 m/s without them). Each value is the
-mean of the hour that **ends** at its timestamp, as satellite products and reanalyses such as
-SARAH3 and ERA5 report it. It has to cover `start` to `end` in the location's timezone.
+and `wind_speed` (m/s, optional; pvlib uses 20 °C and 0 m/s when a column is left out or
+entirely empty). Each value is the mean of the hour that **ends** at its timestamp, as
+satellite products and reanalyses such as SARAH3 and ERA5 report it. It has to cover `start` to `end` in the location's timezone.
 
 `prepare_supplied_weather` turns it into the quarter-hourly frame the model chain runs on:
 
