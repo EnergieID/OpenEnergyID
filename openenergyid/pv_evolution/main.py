@@ -19,14 +19,20 @@ from openenergyid.utils import (
 
 from .models import (
     PVBaselinePeriod,
+    PVBaselineSource,
     PVLongTermAnalysisInput,
     PVLongTermAnalysisOutput,
+    PVPerformanceLabel,
     PVRegressionDiagnostics,
     PVTrend,
     PVWarning,
     PVWarningCode,
     PVYearResult,
 )
+
+
+class _NotEnoughValidDaysError(ValueError):
+    """A reference period has too few valid days to form month-like buckets."""
 
 
 class LongTermPVAnalyzer:
@@ -47,6 +53,10 @@ class LongTermPVAnalyzer:
     Each yearly result carries an uncertainty derived from the residual noise of the
     reference fit, and the output carries the trend of the yearly results with its
     standard error.
+
+    Without an explicit reference period, the earliest clean 12-month window after
+    the system's start-up is picked, and each year gets a performance label against
+    the decline expected since the reference period.
     """
 
     minimum_bucket_days = 25
@@ -54,6 +64,37 @@ class LongTermPVAnalyzer:
     minimum_usable_buckets = 6
     target_bucket_days = 30.4375
     minimum_trend_years = 3
+
+    # Automatic reference period.
+    startup_window_days = 7
+    """Days in the forward window that decides whether production has started."""
+    startup_minimum_days = 5
+    """Days with data needed in that window."""
+    startup_ratio = 0.4
+    """Production has started once production per irradiance over the forward window
+    reaches this share of the series' median."""
+    picker_months = 18
+    """Month starts after the first real day that are tried as reference start."""
+    picker_r_squared_tolerance = 0.005
+    """The earliest window within this of the best R² wins."""
+    picker_accept_r_squared: float | None = None
+    """Optional R² from which a window is accepted outright, so the earliest one that
+    reaches it wins even when a later window fits better. It never rejects a window.
+    Off by default: on real data a value of 0.97 kept start-up months in the reference
+    that a manual review left out."""
+
+    # Performance label.
+    expected_annual_decline = 0.01
+    """Expected loss of performance per year since the reference period."""
+    better_threshold = 0.02
+    """Relative error above which a year is better than expected, measured from zero."""
+    normal_tolerance = 0.03
+    """How far below the expected decline a year still counts as normal degradation."""
+    severe_tolerance = 0.10
+    """How far below the normal tolerance a year can go before it is severe."""
+    minimum_label_days = 120
+    """Days with irradiance a year needs to get a label. With fewer, the relative error
+    mostly reflects which months are present."""
 
     def _prepare_daily_frame(self, input_data: PVLongTermAnalysisInput) -> pd.DataFrame:
         """Normalize validated input into daily local-midnight rows."""
@@ -131,14 +172,211 @@ class LongTermPVAnalyzer:
         self,
         input_data: PVLongTermAnalysisInput,
         frame: pd.DataFrame,
-    ) -> tuple[dt.date, dt.date]:
-        """Resolve the inclusive baseline period from input data."""
-        first_day = frame.index[0].date()
+        predictors: list[str] | None = None,
+    ) -> tuple[dt.date, dt.date, PVBaselineSource, list[PVWarning]]:
+        """Resolve the inclusive reference period: custom, picked, or the default.
 
+        Returns the period, how it was chosen, and warnings about the data left out of it.
+        """
         if input_data.baseline_start is not None and input_data.baseline_end is not None:
-            return input_data.baseline_start, input_data.baseline_end
+            start, end = input_data.baseline_start, input_data.baseline_end
+            first_day = frame.index[0].date()
+            warnings: list[PVWarning] = []
+            if start > first_day:
+                warnings.append(
+                    self._skipped_warning(
+                        first_day,
+                        start - dt.timedelta(days=1),
+                        "custom",
+                        "before the start of the custom reference period",
+                    )
+                )
+            return start, end, PVBaselineSource.CUSTOM, warnings
 
-        return self._default_baseline_period(first_day)
+        picked = self._pick_baseline_period(frame, predictors or [const.SOLAR_RADIATION])
+        if picked is not None:
+            return picked
+
+        start, end = self._default_baseline_period(frame.index[0].date())
+        return start, end, PVBaselineSource.DEFAULT, []
+
+    def _local_day_series(self, frame: pd.DataFrame, column: str) -> pd.Series:
+        """Return `column` on a gap-free naive local-date index, NaN on missing days."""
+        series = frame[column].copy()
+        series.index = pd.DatetimeIndex(frame.index).tz_localize(None)
+        full_index = pd.date_range(series.index[0], series.index[-1], freq="D")
+        return series.reindex(full_index)
+
+    def _first_real_day(self, frame: pd.DataFrame) -> dt.date:
+        """Return the first day the system produces at its normal level.
+
+        Production per irradiance is measured over a forward window of
+        :attr:`startup_window_days`. The first real day is the first day with production
+        whose window reaches :attr:`startup_ratio` of the series' median, so days of zero
+        or near-zero production before the system is fully running are skipped.
+        """
+        production = self._local_day_series(frame, const.ELECTRICITY_PRODUCED)
+        irradiance = self._local_day_series(frame, const.SOLAR_RADIATION)
+        window, minimum = self.startup_window_days, self.startup_minimum_days
+        shift = -(window - 1)
+        production_sum = production.rolling(window, min_periods=minimum).sum().shift(shift)
+        irradiance_sum = irradiance.rolling(window, min_periods=minimum).sum().shift(shift)
+        ratio = production_sum / irradiance_sum.where(irradiance_sum > 0)
+        median = ratio.median()
+        first_day = frame.index[0].date()
+        if pd.isna(median) or median <= 0:
+            return first_day
+        real = production.index[(production > 0) & (ratio >= self.startup_ratio * median)]
+        return real[0].date() if len(real) else first_day
+
+    def _fit_reference(
+        self,
+        frame: pd.DataFrame,
+        baseline_start: dt.date,
+        baseline_end: dt.date,
+        predictors: list[str],
+    ):
+        """Fit the reference model; return the regression, its buckets, intercept and R²."""
+        reference = self._reference_dataset(
+            frame,
+            baseline_start=baseline_start,
+            baseline_end=baseline_end,
+            predictors=predictors,
+        )
+        # No intercept and non-negative weights: production is a non-negative mix
+        # of the irradiance series. The predictors are strongly correlated, so an
+        # unconstrained fit could return large weights of opposite sign that cancel
+        # on the reference period and extrapolate badly to other years.
+        regression = fit_linear_regression(
+            reference,
+            x_name=predictors,
+            y_name=const.ELECTRICITY_PRODUCED,
+            positive=True,
+            fit_intercept=False,
+        )
+        _, intercept, r_squared = linear_regression_diagnostics(
+            regression,
+            reference,
+            x_name=predictors,
+            y_name=const.ELECTRICITY_PRODUCED,
+        )
+        return regression, reference, float(intercept), float(r_squared)
+
+    def _pick_baseline_period(
+        self, frame: pd.DataFrame, predictors: list[str]
+    ) -> tuple[dt.date, dt.date, PVBaselineSource, list[PVWarning]] | None:
+        """Pick the earliest clean 12-month reference window after start-up.
+
+        Candidates start on the first real day (:meth:`_first_real_day`) and on each of
+        the next :attr:`picker_months` month starts. The earliest window within
+        :attr:`picker_r_squared_tolerance` of the best R² wins (or, with
+        :attr:`picker_accept_r_squared` set, the earliest that reaches it). Preferring early
+        windows keeps the years of results a marginally better later window would drop;
+        the month cap bounds what can be lost. None when no window can be fitted.
+        """
+        first_day = frame.index[0].date()
+        last_day = frame.index[-1].date()
+        real_start = self._first_real_day(frame)
+        starts = [pd.Timestamp(real_start)] + list(
+            pd.date_range(
+                pd.Timestamp(real_start) + pd.offsets.MonthBegin(1),
+                periods=self.picker_months,
+                freq="MS",
+            )
+        )
+
+        fits: list[tuple[dt.date, dt.date, float]] = []
+        for start in starts:
+            start_day, end_day = self._default_baseline_period(start.date())
+            if end_day > last_day:
+                break
+            try:
+                *_, r_squared = self._fit_reference(frame, start_day, end_day, predictors)
+            except _NotEnoughValidDaysError:
+                continue
+            if not math.isnan(r_squared):
+                fits.append((start_day, end_day, r_squared))
+        if not fits:
+            return None
+
+        best = max(r_squared for _, _, r_squared in fits)
+        accept = self.picker_accept_r_squared
+        start_day, end_day, r_squared = next(
+            fit
+            for fit in fits
+            if (accept is not None and fit[2] >= accept)
+            or fit[2] >= best - self.picker_r_squared_tolerance
+        )
+
+        warnings: list[PVWarning] = []
+        if real_start > first_day:
+            warnings.append(
+                self._skipped_warning(
+                    first_day,
+                    real_start - dt.timedelta(days=1),
+                    "startup",
+                    "production near zero (start-up)",
+                )
+            )
+        if start_day > real_start:
+            first_fit = fits[0]
+            warnings.append(
+                self._skipped_warning(
+                    real_start,
+                    start_day - dt.timedelta(days=1),
+                    "better_fit",
+                    f"a later 12-month window fits better (R² {r_squared:.3f} "
+                    f"against {first_fit[2]:.3f} from {first_fit[0]})",
+                )
+            )
+        return start_day, end_day, PVBaselineSource.AUTOMATIC, warnings
+
+    def _skipped_warning(
+        self, start: dt.date, end: dt.date, reason: str, explanation: str
+    ) -> PVWarning:
+        """Return a warning about days left out before the reference period."""
+        return PVWarning(
+            code=PVWarningCode.REFERENCE_DATA_SKIPPED,
+            message=f"{start} to {end} left out of the reference period: {explanation}.",
+            context={
+                "start": start,
+                "end": end,
+                "days": (end - start).days + 1,
+                "reason": reason,
+            },
+        )
+
+    def _label(
+        self,
+        relative_error: float | None,
+        year_frame: pd.DataFrame,
+        baseline_start: dt.date,
+        baseline_end: dt.date,
+    ) -> PVPerformanceLabel | None:
+        """Judge a year's relative error against the decline expected since the reference.
+
+        The expected decline is :attr:`expected_annual_decline` per year between the
+        middle of the reference period and the middle of the year's data. Down to
+        :attr:`normal_tolerance` below it is normal degradation; more than
+        :attr:`severe_tolerance` further down it is severe. A year with fewer than
+        :attr:`minimum_label_days` days gets no label.
+        """
+        if relative_error is None or len(year_frame) < self.minimum_label_days:
+            return None
+        year_start, year_end = year_frame.index[0].date(), year_frame.index[-1].date()
+        # Ordinals, since halving a timedelta and adding it to a date drops the half day.
+        reference_middle = (baseline_start.toordinal() + baseline_end.toordinal()) / 2
+        year_middle = (year_start.toordinal() + year_end.toordinal()) / 2
+        years = max(0.0, (year_middle - reference_middle) / 365.25)
+        expected = -self.expected_annual_decline * years
+        if relative_error > self.better_threshold:
+            return PVPerformanceLabel.BETTER_THAN_EXPECTED
+        normal_floor = expected - self.normal_tolerance
+        if relative_error >= normal_floor:
+            return PVPerformanceLabel.NORMAL_DEGRADATION
+        if relative_error >= normal_floor - self.severe_tolerance:
+            return PVPerformanceLabel.HIGHER_THAN_NORMAL
+        return PVPerformanceLabel.SEVERE
 
     def _choose_bucket_count(self, span_days: int) -> int:
         """Choose how many month-like buckets to create for a baseline span.
@@ -185,7 +423,7 @@ class LongTermPVAnalyzer:
                 feasible_counts.append(bucket_count)
 
         if not feasible_counts:
-            raise ValueError(
+            raise _NotEnoughValidDaysError(
                 "Baseline period must contain enough valid days to form at least 6 "
                 "balanced month-like buckets between 25 and 35 days."
             )
@@ -425,31 +663,17 @@ class LongTermPVAnalyzer:
         frame = frame.dropna(subset=predictors).copy()
         if frame.empty:
             raise ValueError("Input must contain at least one day with solar_radiation data.")
-        baseline_start, baseline_end = self._resolve_baseline_period(input_data, frame)
-
-        reference = self._reference_dataset(
-            frame,
-            baseline_start=baseline_start,
-            baseline_end=baseline_end,
-            predictors=predictors,
+        baseline_start, baseline_end, baseline_source, baseline_warnings = (
+            self._resolve_baseline_period(input_data, frame, predictors)
         )
-        # No intercept and non-negative weights: production is a non-negative mix
-        # of the irradiance series. The predictors are strongly correlated, so an
-        # unconstrained fit could return large weights of opposite sign that cancel
-        # on the reference period and extrapolate badly to other years.
-        regression = fit_linear_regression(
-            reference,
-            x_name=predictors,
-            y_name=const.ELECTRICITY_PRODUCED,
-            positive=True,
-            fit_intercept=False,
-        )
+        warnings.extend(baseline_warnings)
+        # Days before the reference period are not analysed: they are start-up, or data
+        # the reference was chosen to leave out. So no result year lies before the
+        # reference period, though the first one can overlap it.
+        frame = frame[frame.index >= pd.Timestamp(baseline_start, tz=frame.index.tz)]  # type: ignore[attr-defined]
 
-        _, intercept, r_squared = linear_regression_diagnostics(
-            regression,
-            reference,
-            x_name=predictors,
-            y_name=const.ELECTRICITY_PRODUCED,
+        regression, reference, intercept, r_squared = self._fit_reference(
+            frame, baseline_start, baseline_end, predictors
         )
         coefficients = linear_regression_coefficients(regression, predictors)
         reference_prediction = predict_linear_regression(regression, reference, x_name=predictors)
@@ -523,6 +747,7 @@ class LongTermPVAnalyzer:
                     relative_error=relative_error,
                     complete_year=complete_year,
                     relative_error_uncertainty=uncertainty,
+                    label=self._label(relative_error, yearly_frame, baseline_start, baseline_end),
                 )
             )
 
@@ -535,7 +760,9 @@ class LongTermPVAnalyzer:
 
         return PVLongTermAnalysisOutput(
             reference=input_data.reference,
-            baseline_period=PVBaselinePeriod(start=baseline_start, end=baseline_end),
+            baseline_period=PVBaselinePeriod(
+                start=baseline_start, end=baseline_end, source=baseline_source
+            ),
             yearly_results=yearly_results,
             regression_diagnostics=PVRegressionDiagnostics(
                 coefficient=coefficients[const.SOLAR_RADIATION],

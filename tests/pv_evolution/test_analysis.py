@@ -8,7 +8,9 @@ from sklearn.linear_model import LinearRegression
 from openenergyid import TimeDataFrame, const
 from openenergyid.pv_evolution import (
     LongTermPVAnalyzer,
+    PVBaselineSource,
     PVLongTermAnalysisInput,
+    PVPerformanceLabel,
     PVWarningCode,
 )
 
@@ -406,6 +408,7 @@ def test_optional_reference_and_api_aliases_are_reflected_in_output() -> None:
     assert output_dump["baselinePeriod"] == {
         "start": dt.date(2021, 1, 1),
         "end": dt.date(2021, 12, 31),
+        "source": "automatic",
     }
     assert "yearlyResults" in output_dump
     assert "regressionDiagnostics" in output_dump
@@ -507,7 +510,15 @@ def test_noisy_collinear_irradiance_gets_no_negative_weight() -> None:
     )
     assert unconstrained.coef_[1] < -0.05
 
-    diagnostics = LongTermPVAnalyzer().analyze(_make_input_model(frame)).regression_diagnostics
+    diagnostics = (
+        LongTermPVAnalyzer()
+        .analyze(
+            _make_input_model(
+                frame, baseline_start=dt.date(2021, 1, 1), baseline_end=dt.date(2021, 12, 31)
+            )
+        )
+        .regression_diagnostics
+    )
 
     assert diagnostics.coefficient_horizontal == 0
     assert diagnostics.coefficient == pytest.approx(1.0, abs=0.01)
@@ -639,6 +650,14 @@ def _make_declining_frame(seed: int, end: str = "2025-12-31") -> pd.DataFrame:
     )
 
 
+def _with_2019_reference(frame: pd.DataFrame) -> PVLongTermAnalysisInput:
+    """Pin the reference to 2019: the automatic pick could move to a window that fits the
+    monthly noise better, and these tests are about the trend, not the pick."""
+    return _make_input_model(
+        frame, baseline_start=dt.date(2019, 1, 1), baseline_end=dt.date(2019, 12, 31)
+    )
+
+
 def _true_relative_error(frame: pd.DataFrame, year: int, reference_year: int) -> float:
     """Relative error the noise-free system would show for `year`."""
     index = frame.index
@@ -661,7 +680,7 @@ def test_trend_and_uncertainty_are_calibrated() -> None:
 
     for seed in range(100):
         frame = _make_declining_frame(seed)
-        output = analyzer.analyze(_make_input_model(frame))
+        output = analyzer.analyze(_with_2019_reference(frame))
         trend = output.trend
         assert trend is not None
         slopes.append(trend.slope)
@@ -685,7 +704,7 @@ def test_trend_and_uncertainty_are_calibrated() -> None:
 
 
 def test_trend_counts_calendar_reference_year_as_zero() -> None:
-    output = LongTermPVAnalyzer().analyze(_make_input_model(_make_declining_frame(seed=1)))
+    output = LongTermPVAnalyzer().analyze(_with_2019_reference(_make_declining_frame(seed=1)))
 
     assert [result.year for result in output.yearly_results] == list(range(2020, 2026))
     assert output.trend is not None
@@ -736,14 +755,14 @@ def test_perfect_fit_has_zero_uncertainty_and_unweighted_trend() -> None:
 
 
 def test_weighted_trend_has_no_warning() -> None:
-    output = LongTermPVAnalyzer().analyze(_make_input_model(_make_declining_frame(seed=4)))
+    output = LongTermPVAnalyzer().analyze(_with_2019_reference(_make_declining_frame(seed=4)))
 
     assert output.trend is not None
     assert output.warnings == []
 
 
 def test_uncertainty_and_trend_serialise_with_api_aliases() -> None:
-    output = LongTermPVAnalyzer().analyze(_make_input_model(_make_declining_frame(seed=4)))
+    output = LongTermPVAnalyzer().analyze(_with_2019_reference(_make_declining_frame(seed=4)))
 
     dumped = output.model_dump(by_alias=True)
 
@@ -756,3 +775,277 @@ def test_uncertainty_and_trend_serialise_with_api_aliases() -> None:
         "lastYear",
         "yearCount",
     }
+
+
+# Automatic reference period, reference period row and performance label.
+
+
+def _make_seasonal_frame(start: str, end: str) -> pd.DataFrame:
+    """Noise-free seasonal frame: production is exactly 0.9 x tilted irradiance."""
+    index = pd.date_range(start=start, end=end, freq="D", tz="UTC")
+    season = (1 - np.cos(2 * np.pi * (index.dayofyear - 1) / 365.25)) / 2
+    tilted = pd.Series(500.0 + 5000.0 * season, index=index)
+    return pd.DataFrame(
+        {const.SOLAR_RADIATION: tilted, const.ELECTRICITY_PRODUCED: 0.9 * tilted},
+        index=index,
+    )
+
+
+def _scale(frame: pd.DataFrame, start: str, end: str, factor: float) -> None:
+    mask = (frame.index >= pd.Timestamp(start, tz="UTC")) & (
+        frame.index <= pd.Timestamp(end, tz="UTC")
+    )
+    frame.loc[mask, const.ELECTRICITY_PRODUCED] *= factor
+
+
+def _skipped(output) -> list[dict]:
+    return [
+        warning.context
+        for warning in output.warnings
+        if warning.code == PVWarningCode.REFERENCE_DATA_SKIPPED
+    ]
+
+
+def test_start_up_days_are_left_out_of_the_reference_period() -> None:
+    frame = _make_seasonal_frame("2021-01-01", "2023-12-31")
+    _scale(frame, "2021-01-01", "2021-01-20", 0.0)
+
+    output = LongTermPVAnalyzer().analyze(_make_input_model(frame))
+
+    assert output.baseline_period.source == PVBaselineSource.AUTOMATIC
+    assert output.baseline_period.start == dt.date(2021, 1, 21)
+    assert output.baseline_period.end == dt.date(2022, 1, 20)
+    assert _skipped(output) == [
+        {
+            "start": dt.date(2021, 1, 1),
+            "end": dt.date(2021, 1, 20),
+            "days": 20,
+            "reason": "startup",
+        }
+    ]
+    assert output.regression_diagnostics.r_squared == pytest.approx(1.0)
+    # The reference period row sits right before the first result year.
+    assert output.yearly_results[0].year == output.baseline_period.start.year + 1
+
+
+def test_a_bad_reference_window_moves_the_pick_to_the_first_clean_one() -> None:
+    frame = _make_seasonal_frame("2021-01-01", "2024-12-31")
+    _scale(frame, "2021-06-01", "2021-07-31", 0.3)
+
+    output = LongTermPVAnalyzer().analyze(_make_input_model(frame))
+
+    assert output.baseline_period.source == PVBaselineSource.AUTOMATIC
+    assert output.baseline_period.start == dt.date(2021, 8, 1)
+    assert output.baseline_period.end == dt.date(2022, 7, 31)
+    skipped = _skipped(output)
+    assert [(item["start"], item["end"], item["reason"]) for item in skipped] == [
+        (dt.date(2021, 1, 1), dt.date(2021, 7, 31), "better_fit")
+    ]
+    assert [result.year for result in output.yearly_results] == [2022, 2023, 2024]
+    assert output.yearly_results[0].year == output.baseline_period.start.year + 1
+
+
+def test_the_earliest_window_within_tolerance_of_the_best_wins() -> None:
+    frame = _make_seasonal_frame("2021-01-01", "2024-12-31")
+    _scale(frame, "2021-02-01", "2021-02-28", 0.5)
+
+    output = LongTermPVAnalyzer().analyze(_make_input_model(frame))
+
+    # The window from January has R² 0.992, more than 0.005 below the perfect fit from
+    # March, the earliest window that leaves the bad February out.
+    assert output.baseline_period.start == dt.date(2021, 3, 1)
+    assert output.regression_diagnostics.r_squared == pytest.approx(1.0)
+
+
+def test_an_optional_floor_keeps_a_good_enough_early_window() -> None:
+    frame = _make_seasonal_frame("2021-01-01", "2024-12-31")
+    _scale(frame, "2021-02-01", "2021-02-28", 0.5)
+
+    analyzer = LongTermPVAnalyzer()
+    analyzer.picker_accept_r_squared = 0.97
+    output = analyzer.analyze(_make_input_model(frame))
+
+    assert 0.97 <= output.regression_diagnostics.r_squared < 1.0
+    assert output.baseline_period.start == dt.date(2021, 1, 1)
+    assert [result.year for result in output.yearly_results] == [2022, 2023, 2024]
+    assert _skipped(output) == []
+
+
+def test_a_custom_reference_period_is_never_replaced() -> None:
+    frame = _make_seasonal_frame("2021-01-01", "2023-12-31")
+    _scale(frame, "2021-01-01", "2021-01-20", 0.0)
+
+    output = LongTermPVAnalyzer().analyze(
+        _make_input_model(
+            frame, baseline_start=dt.date(2021, 1, 1), baseline_end=dt.date(2021, 12, 31)
+        )
+    )
+
+    assert output.baseline_period.source == PVBaselineSource.CUSTOM
+    assert output.baseline_period.start == dt.date(2021, 1, 1)
+    assert _skipped(output) == []
+
+
+def test_data_before_a_custom_reference_period_is_not_analysed() -> None:
+    frame = _make_seasonal_frame("2020-01-01", "2023-12-31")
+
+    output = LongTermPVAnalyzer().analyze(
+        _make_input_model(
+            frame, baseline_start=dt.date(2021, 1, 1), baseline_end=dt.date(2021, 12, 31)
+        )
+    )
+
+    # 2020 is complete, but it lies before the reference period.
+    assert [result.year for result in output.yearly_results] == [2022, 2023]
+    assert _skipped(output) == [
+        {
+            "start": dt.date(2020, 1, 1),
+            "end": dt.date(2020, 12, 31),
+            "days": 366,
+            "reason": "custom",
+        }
+    ]
+
+
+def test_the_first_result_year_can_overlap_a_long_custom_reference_period() -> None:
+    frame = _make_seasonal_frame("2021-01-01", "2024-12-31")
+
+    output = LongTermPVAnalyzer().analyze(
+        _make_input_model(
+            frame, baseline_start=dt.date(2021, 1, 1), baseline_end=dt.date(2022, 12, 31)
+        )
+    )
+
+    assert [result.year for result in output.yearly_results] == [2021, 2022, 2023, 2024]
+    assert _skipped(output) == []
+
+
+def test_the_pick_skips_a_window_with_too_few_valid_days() -> None:
+    frame = _make_seasonal_frame("2021-01-01", "2024-12-31")
+    frame.loc["2021-02-01":"2021-11-30", const.ELECTRICITY_PRODUCED] = np.nan
+
+    output = LongTermPVAnalyzer().analyze(_make_input_model(frame))
+
+    assert output.baseline_period.source == PVBaselineSource.AUTOMATIC
+    assert output.baseline_period.start > dt.date(2021, 1, 1)
+    assert [item["reason"] for item in _skipped(output)] == ["better_fit"]
+
+
+def test_the_pick_does_not_hide_other_fit_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args, **kwargs):
+        raise ValueError("degenerate fit")
+
+    analyzer = LongTermPVAnalyzer()
+    monkeypatch.setattr(analyzer, "_fit_reference", fail)
+    frame = analyzer._prepare_daily_frame(
+        _make_input_model(_make_seasonal_frame("2021-01-01", "2022-12-31"))
+    )
+
+    with pytest.raises(ValueError, match="degenerate fit"):
+        analyzer._pick_baseline_period(frame, [const.SOLAR_RADIATION])
+
+
+def test_too_little_data_after_start_up_falls_back_to_the_default_period() -> None:
+    frame = _make_seasonal_frame("2021-01-01", "2022-02-04")
+    _scale(frame, "2021-01-01", "2021-03-01", 0.0)
+
+    output = LongTermPVAnalyzer().analyze(_make_input_model(frame))
+
+    assert output.baseline_period.source == PVBaselineSource.DEFAULT
+    assert output.baseline_period.start == dt.date(2021, 1, 1)
+    assert output.baseline_period.end == dt.date(2021, 12, 31)
+    assert _skipped(output) == []
+
+
+@pytest.mark.parametrize(
+    ("relative_error", "expected"),
+    [
+        (0.03, PVPerformanceLabel.BETTER_THAN_EXPECTED),
+        (0.02, PVPerformanceLabel.NORMAL_DEGRADATION),
+        (0.0, PVPerformanceLabel.NORMAL_DEGRADATION),
+        # Two years after the reference about -2% is expected, and normal reaches 3 points
+        # below that: -5%. Severe starts 10 points further down: -15%.
+        (-0.049, PVPerformanceLabel.NORMAL_DEGRADATION),
+        (-0.051, PVPerformanceLabel.HIGHER_THAN_NORMAL),
+        (-0.149, PVPerformanceLabel.HIGHER_THAN_NORMAL),
+        (-0.151, PVPerformanceLabel.SEVERE),
+        (None, None),
+    ],
+)
+def test_label_is_judged_against_the_expected_decline(
+    relative_error: float | None, expected: PVPerformanceLabel | None
+) -> None:
+    year_frame = _make_seasonal_frame("2023-01-01", "2023-12-31")
+
+    label = LongTermPVAnalyzer()._label(
+        relative_error, year_frame, dt.date(2021, 1, 1), dt.date(2021, 12, 31)
+    )
+
+    assert label == expected
+
+
+def test_expected_decline_counts_from_the_middle_of_the_reference_period() -> None:
+    analyzer = LongTermPVAnalyzer()
+    year_frame = _make_seasonal_frame("2022-01-01", "2022-12-31")
+
+    # From the middle of 2021-03-01 to 2022-02-28 to the middle of 2022 is about 0.84
+    # years, so about -0.84% is expected and normal reaches about -3.84%.
+    args = (year_frame, dt.date(2021, 3, 1), dt.date(2022, 2, 28))
+    assert analyzer._label(-0.038, *args) == PVPerformanceLabel.NORMAL_DEGRADATION
+    assert analyzer._label(-0.039, *args) == PVPerformanceLabel.HIGHER_THAN_NORMAL
+
+
+def test_expected_decline_uses_the_exact_middle_of_a_leap_year() -> None:
+    # The middle of 2020 falls between two days, 365.5 days before the middle of 2021, so
+    # normal reaches -4.0007%. Rounded to a whole day it would reach -4.0021%.
+    label = LongTermPVAnalyzer()._label(
+        -0.04001,
+        _make_seasonal_frame("2021-01-01", "2021-12-31"),
+        dt.date(2020, 1, 1),
+        dt.date(2020, 12, 31),
+    )
+
+    assert label == PVPerformanceLabel.HIGHER_THAN_NORMAL
+
+
+@pytest.mark.parametrize(
+    ("last_day", "expected"),
+    [("2023-04-29", None), ("2023-04-30", PVPerformanceLabel.SEVERE)],
+)
+def test_an_incomplete_year_is_labelled_from_120_days(
+    last_day: str, expected: PVPerformanceLabel | None
+) -> None:
+    frame = _make_seasonal_frame("2021-01-01", last_day)
+    _scale(frame, "2023-01-01", last_day, 0.5)
+
+    result = LongTermPVAnalyzer().analyze(_make_input_model(frame)).yearly_results[-1]
+
+    assert result.year == 2023
+    assert result.complete_year is False
+    assert result.relative_error == pytest.approx(-0.5)
+    assert result.label == expected
+
+
+def test_a_finished_year_with_a_day_without_irradiance_keeps_its_label() -> None:
+    frame = _make_seasonal_frame("2021-01-01", "2023-12-31")
+    _scale(frame, "2023-01-01", "2023-12-31", 0.7)
+    frame.loc["2023-06-10", const.SOLAR_RADIATION] = np.nan
+
+    result = LongTermPVAnalyzer().analyze(_make_input_model(frame)).yearly_results[-1]
+
+    assert result.complete_year is False
+    assert result.label == PVPerformanceLabel.SEVERE
+
+
+def test_yearly_results_carry_a_label_that_serialises() -> None:
+    frame = _make_seasonal_frame("2021-01-01", "2023-12-31")
+    _scale(frame, "2023-01-01", "2023-12-31", 0.7)
+
+    output = LongTermPVAnalyzer().analyze(_make_input_model(frame))
+    dumped = output.model_dump(by_alias=True, mode="json")
+
+    assert [result["label"] for result in dumped["yearlyResults"]] == [
+        "normal_degradation",
+        "severe",
+    ]
+    assert dumped["baselinePeriod"]["source"] == "automatic"
